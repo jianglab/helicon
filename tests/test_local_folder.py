@@ -140,6 +140,211 @@ class TestEveryTabWithFiles:
         assert not _server_labels(tab)
 
 
+class TestNames:
+    """Where a folder chosen is attached, from the name the browser gives it."""
+
+    def test_a_folder_keeps_its_name(self):
+        assert local_folder.mount_name("Class2D") == "Class2D"
+        assert not local_folder.is_drive_root("Class2D")
+
+    def test_the_root_of_a_drive_is_called_drive(self):
+        # the browser names D:\ after the last part of its path: "\"
+        assert local_folder.is_drive_root("\\")
+        assert local_folder.mount_name("\\") == local_folder.DRIVE
+
+    def test_no_name_or_a_dot_is_a_folder(self):
+        for name in ("", None, ".", ".."):
+            assert local_folder.mount_name(name) == "folder"
+            assert not local_folder.is_drive_root(name)
+
+    def test_from_what_the_script_returns(self):
+        attached = local_folder.Attached.from_js(
+            "data",
+            {
+                "files": 3,
+                "skipped": ["locked/"],
+                "tooMany": False,
+                "rootError": None,
+                "mountpoint": "/local/data-2",
+                "reused": False,
+            },
+        )
+        assert attached.folder == local_folder.Path("/local/data-2")
+        assert attached.files == 3 and attached.skipped == ["locked/"]
+
+    def test_a_folder_not_attached_has_no_place(self):
+        attached = local_folder.Attached.from_js(
+            "data", {"files": 0, "tooMany": True, "mountpoint": None}
+        )
+        assert attached.folder is None and attached.too_many
+
+
+def _attached(name="data", folder="/local/data", **kw):
+    return local_folder.Attached(
+        name=name, folder=None if folder is None else local_folder.Path(folder), **kw
+    )
+
+
+def _kinds(attached):
+    return [kind for _, kind in local_folder.messages(attached)]
+
+
+def _text(attached):
+    return " ".join(text for text, _ in local_folder.messages(attached))
+
+
+class TestMessages:
+    """What the visitor is told about the folder they chose."""
+
+    def test_a_plain_folder(self):
+        attached = _attached(files=12)
+        assert _kinds(attached) == ["message"]
+        assert "12 files" in _text(attached) and "/local/data" in _text(attached)
+
+    def test_a_folder_chosen_through_a_link_cannot_be_read(self):
+        attached = _attached(folder=None, root_error="NotFoundError")
+        assert _kinds(attached) == ["error"]
+        text = _text(attached)
+        assert "link" in text and "points to" in text
+
+    def test_another_refusal_is_named(self):
+        attached = _attached(folder=None, root_error="NotAllowedError")
+        assert _kinds(attached) == ["error"]
+        assert "NotAllowedError" in _text(attached)
+
+    def test_too_many_files_is_refused_with_advice(self):
+        attached = _attached(folder=None, too_many=True)
+        assert _kinds(attached) == ["error"]
+        assert f"{local_folder.MAX_FILES:,}" in _text(attached)
+        assert "smaller folder" in _text(attached)
+
+    def test_a_whole_drive_with_too_many_files(self):
+        attached = _attached(name="\\", folder=None, too_many=True)
+        assert _text(attached).startswith("The drive has more than")
+        assert "project folder on it" in _text(attached)
+
+    def test_the_root_of_a_drive_is_warned_about(self):
+        attached = _attached(
+            name="\\",
+            folder="/local/drive",
+            files=40,
+            skipped=["System Volume Information/", "$RECYCLE.BIN/S-1-5-18/"],
+        )
+        assert _kinds(attached) == ["message", "warning", "warning"]
+        text = _text(attached)
+        assert "root of a drive" in text and "/local/drive" in text
+        assert "2 items" in text and "System Volume Information/" in text
+
+    def test_a_second_folder_of_the_same_name_is_put_beside_the_first(self):
+        attached = _attached(folder="/local/data-2", files=1)
+        assert _kinds(attached) == ["message", "warning"]
+        text = _text(attached)
+        assert "Another folder named data" in text and "/local/data-2" in text
+
+    def test_the_same_folder_again_is_no_news(self):
+        attached = _attached(folder="/local/data", files=1, reused=True)
+        assert _kinds(attached) == ["message"]
+
+    def test_a_long_list_of_what_was_left_out_is_cut(self):
+        attached = _attached(files=1, skipped=[f"d{i}/" for i in range(9)])
+        text = _text(attached)
+        assert "9 items" in text and "d4/" in text and "and 4 more" in text
+        assert "d5/" not in text
+
+
+# Folders and files as Chrome hands them to the page, in plain JavaScript: a
+# folder whose listing fails throws the error named by `fail`, as Chrome does
+# for a folder chosen through a link (NotFoundError) or a system folder.
+_FAKES_JS = """
+const dir = (name, children, fail) => ({
+  kind: "directory", name,
+  async *entries() {
+    if (fail) throw new DOMException("cannot list", fail);
+    for (const c of children) yield [c.name, c];
+  },
+  async isSameEntry(other) { return other === this; },
+});
+const file = (name, fail) => ({
+  kind: "file", name,
+  async getFile() {
+    if (fail) throw new DOMException("in use", fail);
+    return new File(["x"], name);
+  },
+});
+"""
+
+
+def _walk(page, tree, limit=100):
+    page.set_content("<html><body></body></html>")
+    return page.evaluate(
+        f"""async () => {{
+          {_FAKES_JS}
+          const r = await ({local_folder._WALK_JS})({tree}, {limit});
+          return {{names: r.blobs.map(b => b.name), skipped: r.skipped,
+                   tooMany: r.tooMany, rootError: r.rootError}};
+        }}"""
+    )
+
+
+class TestTheWalk:
+    """The listing of a folder chosen, run in a real browser on fake folders."""
+
+    def test_every_file_is_listed_with_its_path(self, page):
+        r = _walk(page, 'dir("p", [file("a.star"), dir("J1", [file("b.cs")])])')
+        assert r["names"] == ["a.star", "J1/b.cs"]
+        assert r["skipped"] == [] and not r["tooMany"] and r["rootError"] is None
+
+    def test_a_folder_that_cannot_be_read_is_left_out_not_fatal(self, page):
+        r = _walk(
+            page,
+            'dir("\\\\", [dir("System Volume Information", [], "NotAllowedError"),'
+            ' dir("proj", [file("x.mrcs")]), file("pagefile.sys", "NotReadableError")])',
+        )
+        assert r["names"] == ["proj/x.mrcs"]
+        assert r["skipped"] == ["System Volume Information/", "pagefile.sys"]
+        assert r["rootError"] is None
+
+    def test_the_folder_itself_unreadable_is_a_root_error(self, page):
+        r = _walk(page, 'dir("link", [file("a")], "NotFoundError")')
+        assert r["rootError"] == "NotFoundError" and r["names"] == []
+
+    def test_listing_stops_at_the_limit(self, page):
+        r = _walk(
+            page,
+            'dir("d", [file("1"), dir("s", [file("2"), file("3")]), file("4")])',
+            2,
+        )
+        assert r["tooMany"] and r["names"] == ["1", "s/2"]
+
+
+class TestWhereAFolderGoes:
+    def _place(self, page):
+        page.set_content("<html><body></body></html>")
+        return page.evaluate(
+            f"""async () => {{
+              {_FAKES_JS}
+              const place = {local_folder._MOUNTPOINT_JS};
+              const attached = new Map();
+              const a = dir("data", []), b = dir("data", []), c = dir("data", []);
+              const out = [];
+              for (const h of [a, b, a, c]) {{
+                const w = await place(attached, h, "/local/data");
+                attached.set(w.mountpoint, h);
+                out.push([w.mountpoint, w.reused]);
+              }}
+              return out;
+            }}"""
+        )
+
+    def test_same_names_side_by_side_and_the_same_folder_in_place(self, page):
+        assert self._place(page) == [
+            ["/local/data", False],
+            ["/local/data-2", False],
+            ["/local/data", True],
+            ["/local/data-3", False],
+        ]
+
+
 class TestThePathFieldOfADynamicInput:
     """HelicalProjection, Denovo3D and HILL draw their path field when the input mode
     is chosen: it must have the button too."""
