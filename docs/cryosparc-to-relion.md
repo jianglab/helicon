@@ -45,15 +45,33 @@ angles `rlnAngleRot`, `Tilt` and `Psi`, the shift becomes `rlnOriginXAngst` and 
 tetrafoil of the CTF are not converted: Helicon warns about it when they are not zero, and RELION's CtfRefine
 can fit them.
 
+**Paths: a link to the cryoSPARC project.** Run the command in the folder the star file is meant
+for, usually the RELION project folder. Helicon makes there a symbolic link to the cryoSPARC
+project folder, named like it (`CS-myproject -> /data/cryosparc/CS-myproject`), and names every
+particle stack, micrograph and movie through it, relative to the current folder:
+
+```text
+000001@CS-myproject/J20/extract/012345_mic1_patch_aligned_doseweighted_particles.mrcs
+```
+
+An imported micrograph keeps its name in the project (`CS-myproject/J1/imported/...`), not the place of
+the raw data the import job links to. Move or copy the star file together with the link and the
+paths still work; to point them at a cryoSPARC project in another place, change the link. An
+existing link (or the project folder itself) of the same name is used as it is.
+`--csparcRootLink <name>` gives the link another name, and `--csparcRootLink 0` writes the real
+absolute paths instead. A `.cs` file imported from RELION keeps the paths of its original star file,
+and a `.cs` file that is not in a cryoSPARC project (no `project.json` two folders up) gets real paths.
+
 **Image files.** A star file for RELION must name stacks that end in `.mrcs`. CryoSPARC writes `.mrc`
 stacks: Helicon makes a `.mrcs` symbolic link next to each one (or, when it cannot write there, in a
-folder `mrc2mrcs` beside the input file, else in the current folder) and uses the link in the star file. The images themselves are not
-copied.
+folder `mrc2mrcs` beside the input file, else in the current folder) and uses the link in the star file.
+With the link to the cryoSPARC project, each `.mrcs` link points to its `.mrc` by a relative path, and a
+`mrc2mrcs` folder is made in the current folder, so it moves with the star file too. The images
+themselves are not copied.
 
-**Paths.** The `--path` option chooses how the files are named in the star file (by default, as they were read): `relative` (to the
-RELION project folder of the output file, or to the folder of the star file), `absolute`, `real` (links
-resolved), or `shortest`. Use `--path absolute` if you are not sure; use `--path relative` when you write
-the star file inside the RELION project and the images are below it.
+**Other paths.** The `--path` option names the files another way instead of through the link:
+`relative` (to the RELION project folder of the output file, or to the folder of the star file),
+`absolute`, `real` (links resolved), or `shortest`.
 
 **Check the result.** Helicon prints a summary of what it read. For helical data it names the number of
 segments, filaments and micrographs, the pixel size and the distance between segments. Open the star file in

@@ -19,8 +19,8 @@ To bring cryoSPARC particles to RELION, including helical segments, read
 
 ```text
 usage: helicon images2star [-h] [--csparcPassthroughFiles <filename> [<filename> ...]]
-                           [--first <n>] [--last <n>] [--subset <n>] [--sets <n>]
-                           [--splitNumSets <n>]
+                           [--csparcRootLink <0|1|name>] [--first <n>] [--last <n>]
+                           [--subset <n>] [--sets <n>] [--splitNumSets <n>]
                            [--splitMode <evenodd|random|micrograph|helicaltube>]
                            [--ignoreBadParticlePath <0|1|2|3>]
                            [--ignoreBadMicrographPath <0|1>] [--folder [<dirname> ...]]
@@ -84,6 +84,14 @@ options:
   -h, --help            show this help message and exit
   --csparcPassthroughFiles <filename> [<filename> ...]
                         input cryosparc v2 passthrough file(s)
+  --csparcRootLink <0|1|name>
+                        for CryoSPARC .cs input: make a link in the working directory to the
+                        CryoSPARC project folder (1: named after the project folder, or the
+                        name given) and write the particle, micrograph and movie paths through
+                        it, relative to the working directory, so that the output file and the
+                        link can be moved together. 0: write real absolute paths. Not used for
+                        .cs files imported from RELION, nor for a .cs or .csv output file, nor
+                        with --path other than current. default to 1
   --first <n>           first image to process. default to 0
   --last <n>            last image to process. default to the last image in the file
   --subset <n>          which subset to keep. default to 0

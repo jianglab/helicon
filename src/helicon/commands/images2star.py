@@ -69,7 +69,13 @@ def main(args: argparse.Namespace) -> None:
         warn_missing_ctf=1,
         target_convention="relion",
         source_index_attr=source_index_attr,
+        csparc_root_link=(
+            csparc_root_link_value(args.csparcRootLink)
+            if args.path == "current" and args.output_starFile.endswith(".star")
+            else None
+        ),
     )
+    root_paths = data.attrs.get("csparc_root_paths") or {}
 
     try:
         optics = data.attrs["optics"]
@@ -226,6 +232,8 @@ def main(args: argparse.Namespace) -> None:
     data = data.reset_index(drop=True)  # important to do this
 
     data = apply_options(data, args.all_options, args, args.append_options)
+    if root_paths:
+        data = csparc_paths_through_root(data, root_paths)
     if args.path != "absolute":
         from helicon import get_relion_project_folder, convert_dataframe_file_path
 
@@ -235,6 +243,26 @@ def main(args: argparse.Namespace) -> None:
         if relion_proj_folder:
             for attr in ["rlnImageName", "rlnMicrographName"]:
                 if attr not in data:
+                    continue
+                if root_paths:
+                    # paths through a link to a CryoSPARC project are already
+                    # relative to the working directory; resolving them would
+                    # replace the link with the place it points to
+                    absolute = (
+                        data[attr]
+                        .str.split("@")
+                        .str[-1]
+                        .map(lambda f: Path(f).is_absolute())
+                    )
+                    if not absolute.any():
+                        continue
+                    converted = convert_dataframe_file_path(
+                        data[absolute],
+                        attr,
+                        to="relative",
+                        relpath_start=relion_proj_folder,
+                    )
+                    data.loc[absolute, attr] = converted
                     continue
                 data[attr] = convert_dataframe_file_path(
                     data, attr, to="relative", relpath_start=relion_proj_folder
@@ -337,6 +365,61 @@ def main(args: argparse.Namespace) -> None:
                     )
             else:
                 logger.info("%d images saved to %s", len(data), args.output_starFile)
+
+
+def csparc_paths_through_root(
+    data: pd.DataFrame, root_paths: dict[str, str]
+) -> pd.DataFrame:
+    """Write the image, micrograph and movie paths through the CryoSPARC project links.
+
+    Parameters
+    ----------
+    data : pd.DataFrame
+        RELION-convention data, changed in place.
+    root_paths : dict of str to str
+        Path -> path through a link to its CryoSPARC project
+        (``attrs["csparc_root_paths"]`` of ``images2dataframe``). Paths not in it
+        are kept.
+
+    Returns
+    -------
+    pd.DataFrame
+        *data*.
+    """
+    for attr in "rlnImageName rlnMicrographName rlnMicrographMovieName".split():
+        if attr not in data or len(data) == 0:
+            continue
+        names = data[attr].astype(str)
+        if "@" in names.iloc[0]:
+            parts = names.str.split("@", n=1, expand=True)
+            files = parts[1]
+            mapping = {f: root_paths.get(f, f) for f in files.unique()}
+            data[attr] = parts[0] + "@" + files.map(mapping)
+        else:
+            mapping = {f: root_paths.get(f, f) for f in names.unique()}
+            data[attr] = names.map(mapping)
+    return data
+
+
+def csparc_root_link_value(value: str) -> bool | str | None:
+    """The ``csparc_root_link`` of ``images2dataframe`` for a ``--csparcRootLink`` value.
+
+    Parameters
+    ----------
+    value : str
+        ``"0"`` (no link), ``"1"`` (a link named after the project folder) or the
+        name of the link.
+
+    Returns
+    -------
+    bool, str or None
+        None, True or the name.
+    """
+    if value in ("0", "", None):
+        return None
+    if value == "1":
+        return True
+    return value
 
 
 def split_subset_filenames(
@@ -502,6 +585,21 @@ def add_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         nargs="+",
         help="input cryosparc v2 passthrough file(s)",
         default=[],
+    )
+    parser.add_argument(
+        "--csparcRootLink",
+        metavar="<0|1|name>",
+        type=str,
+        help=(
+            "for CryoSPARC .cs input: make a link in the working directory to the "
+            "CryoSPARC project folder (1: named after the project folder, or the "
+            "name given) and write the particle, micrograph and movie paths through "
+            "it, relative to the working directory, so that the output file and the "
+            "link can be moved together. 0: write real absolute paths. Not used for "
+            ".cs files imported from RELION, nor for a .cs or .csv output file, nor "
+            "with --path other than current. default to %(default)s"
+        ),
+        default="1",
     )
     parser.add_argument(
         "--first",

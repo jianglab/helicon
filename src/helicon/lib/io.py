@@ -484,6 +484,7 @@ def images2dataframe(
     warn_missing_ctf: int = 1,
     target_convention: str | None = None,
     source_index_attr: str | None = None,
+    csparc_root_link: bool | str | None = None,
 ) -> pd.DataFrame:
     """Read one or more image metadata files into a single DataFrame.
 
@@ -506,12 +507,17 @@ def images2dataframe(
     source_index_attr : str, optional
         If given, add a column with this name holding the 0-based index of the
         input file each row was read from.
+    csparc_root_link : bool or str, optional
+        For .cs files: write their paths through a link to the CryoSPARC project
+        in the working directory (see :func:`cs2dataframe`). The paths are read
+        as usual; ``attrs["csparc_root_paths"]`` maps each of them to its path
+        through the link.
 
     Returns
     -------
     pd.DataFrame
         DataFrame combining data from all input files, with ``attrs`` containing
-        optics, convention, and source_path metadata.
+        optics, convention, source_path and csparc_root_paths metadata.
     """
     import pandas as pd
 
@@ -523,9 +529,12 @@ def images2dataframe(
             ignore_bad_particle_path,
             ignore_bad_micrograph_path,
             warn_missing_ctf,
+            csparc_root_link,
         )
+        root_paths = _root_paths([data])
         if target_convention:
             data = dataframe_convert(data, target=target_convention)
+        data.attrs["csparc_root_paths"] = root_paths
         if source_index_attr:
             data[source_index_attr] = 0
         return data
@@ -540,9 +549,11 @@ def images2dataframe(
             ignore_bad_particle_path,
             ignore_bad_micrograph_path,
             warn_missing_ctf,
+            csparc_root_link,
         )
         datalist.append(p)
         opticslist.append(p.attrs.get("optics"))
+    root_paths = _root_paths(datalist)
 
     convention = None
     if target_convention is not None:
@@ -576,8 +587,17 @@ def images2dataframe(
     data.attrs["optics"] = optics
     data.attrs["convention"] = target_convention
     data.attrs["source_path"] = inputFiles
+    data.attrs["csparc_root_paths"] = root_paths
     data.reset_index(drop=True, inplace=True)  # important to do this
     return data
+
+
+def _root_paths(frames: list[pd.DataFrame]) -> dict[str, str]:
+    """The ``attrs["csparc_root_paths"]`` of *frames*, merged."""
+    root_paths = {}
+    for f in frames:
+        root_paths.update(f.attrs.get("csparc_root_paths") or {})
+    return root_paths
 
 
 def image2dataframe(
@@ -587,6 +607,7 @@ def image2dataframe(
     ignore_bad_particle_path: int = 0,
     ignore_bad_micrograph_path: int = 1,
     warn_missing_ctf: int = 1,
+    csparc_root_link: bool | str | None = None,
 ) -> pd.DataFrame:
     """Read a single image metadata file into a DataFrame.
 
@@ -608,6 +629,8 @@ def image2dataframe(
         If True, skip micrographs with missing file paths.
     warn_missing_ctf : int, optional
         If True, warn when CTF parameters are missing.
+    csparc_root_link : bool or str, optional
+        For a .cs file: see :func:`cs2dataframe`.
 
     Returns
     -------
@@ -643,6 +666,7 @@ def image2dataframe(
             ignore_bad_particle_path,
             ignore_bad_micrograph_path,
             warn_missing_ctf,
+            csparc_root_link=csparc_root_link,
         )
     elif inputFile.endswith(".db"):  # cisTEM
         # will directly read and convert Relion convention
@@ -1585,6 +1609,130 @@ def _cs2dataframe_from_star_import(
     return data
 
 
+#: the path columns of a .cs file, relative to the project folder, and whether a
+#: missing file is a bad particle (True) or a bad micrograph (False) path
+_CS_PATH_COLUMNS = {
+    "blob/path": True,
+    "micrograph_blob/path": False,
+    "location/micrograph_path": False,
+    "movie_blob/path": False,
+}
+
+
+def cryosparc_root_link(csFile: str, name: str | None = None) -> str | None:
+    """Reach the CryoSPARC project of *csFile* from the working directory through a link.
+
+    The project folder is the folder two above the .cs file
+    (``<project>/<Jnnn>/<file>.cs``). A link *name* to it is made in the working
+    directory, so that paths written through the link stay valid when the link is
+    moved together with the files that use it. An existing *name* that is already
+    the project folder (a link to it, or the folder itself) is used as it is. When
+    the working directory is in the project, no link is needed: the path from the
+    working directory to the project folder is returned.
+
+    Parameters
+    ----------
+    csFile : str
+        A .cs file of a CryoSPARC job.
+    name : str, optional
+        Path of the link, relative to the working directory. Defaults to the name
+        of the project folder.
+
+    Returns
+    -------
+    str or None
+        The path to the project folder relative to the working directory (``""``
+        for the working directory itself), or None when *csFile* is not in a
+        CryoSPARC project (no ``project.json`` two folders up).
+
+    Raises
+    ------
+    HeliconFileExistsError
+        If *name* exists and is not the project folder.
+    """
+    from .cryosparc_project import is_cryosparc_project
+    from .path_utils import _lexical_absolute
+    from .exceptions import HeliconFileExistsError
+
+    root = _lexical_absolute(Path(csFile)).parent.parent
+    if not is_cryosparc_project(root):
+        return None
+    root_real = root.resolve()
+    cwd = Path.cwd()
+    if cwd.resolve() == root_real or root_real in cwd.resolve().parents:
+        rel = os.path.relpath(root_real, cwd.resolve())
+        return "" if rel == "." else Path(rel).as_posix()
+
+    link = Path(name) if name else Path(root.name)
+    for attempt in range(2):
+        if link.exists() or link.is_symlink():
+            if link.exists() and link.resolve() == root_real:
+                return link.as_posix()
+            raise HeliconFileExistsError(
+                f"{link} exists and is not the CryoSPARC project folder {root}. "
+                "Remove it or choose another name with --csparcRootLink <name>"
+            )
+        try:
+            os.symlink(str(root), str(link), target_is_directory=True)
+        except FileExistsError:
+            continue  # made by a parallel process: check it as above
+        logger.info("Linked %s -> %s", link, root)
+        return link.as_posix()
+    return link.as_posix()
+
+
+def _cs_paths_through_root(
+    data: pd.DataFrame,
+    originals: dict[str, pd.Series],
+    root: str,
+    ignore_bad_particle_path: int = 0,
+) -> dict[str, str]:
+    """Map the paths of a .cs DataFrame to their paths through *root*.
+
+    CryoSPARC writes the paths relative to the project folder, with an optional
+    leading ``>``; each becomes ``<root>/<path>``, relative to the working
+    directory. No symlink is followed: an imported micrograph keeps its path in
+    the project, ``J1/imported/...``, not the place of the raw data it links to.
+
+    Parameters
+    ----------
+    data : pd.DataFrame
+        DataFrame read from a .cs file, with its paths normalised.
+    originals : dict of str to pd.Series
+        The path columns as read from the file, before normalisation.
+    root : str
+        Path from the working directory to the project folder, from
+        :func:`cryosparc_root_link`.
+    ignore_bad_particle_path : int, optional
+        2 or more: map the particle paths without checking the files.
+
+    Returns
+    -------
+    dict of str to str
+        Path in *data* -> path through *root*, for every file found through
+        *root*. Absolute paths in the file and files not found are left out.
+    """
+    import pandas as pd
+
+    mapping = {}
+    for col, orig in originals.items():
+        check = not (_CS_PATH_COLUMNS[col] and ignore_bad_particle_path >= 2)
+        pairs = pd.DataFrame({"now": data[col], "orig": orig}).drop_duplicates()
+        for now, text in zip(pairs["now"], pairs["orig"]):
+            if not isinstance(now, str):
+                continue
+            if isinstance(text, bytes):
+                text = text.decode("utf-8")
+            text = str(text).lstrip(">")
+            if Path(text).is_absolute():
+                continue
+            path = (Path(root) / text).as_posix() if root else text
+            if check and not Path(path).is_file():
+                continue
+            mapping[now] = path
+    return mapping
+
+
 def cs2dataframe(
     csFile: str,
     passthrough_files: list[str] = [],
@@ -1592,6 +1740,7 @@ def cs2dataframe(
     ignore_bad_particle_path: int = 0,
     ignore_bad_micrograph_path: int = 1,
     warn_missing_ctf: int = 1,
+    csparc_root_link: bool | str | None = None,
 ) -> pd.DataFrame:
     """Read a CryoSPARC v2+ .cs file into a pandas DataFrame.
 
@@ -1617,6 +1766,13 @@ def cs2dataframe(
     warn_missing_ctf : int, optional
         If non-zero, print a warning when CTF information is absent
         (unless the input is a ``templates_selected.cs`` file).
+    csparc_root_link : bool or str, optional
+        If set, a link to the project folder is made in the working directory
+        (see :func:`cryosparc_root_link`; a str names the link). The paths are
+        read as usual, and ``attrs["csparc_root_paths"]`` maps each particle,
+        micrograph and movie path to its path through the link, relative to the
+        working directory. Not used for a .cs file imported from RELION, nor for
+        one outside a CryoSPARC project.
 
     Returns
     -------
@@ -1705,9 +1861,30 @@ def cs2dataframe(
         data = data[nans == False]
     data.attrs["source_path"] = csFile
     data.attrs["convention"] = "cryosparc"
+    root = None
+    if csparc_root_link:
+        name = csparc_root_link if isinstance(csparc_root_link, str) else None
+        root = cryosparc_root_link(csFile, name)
+        if root is None:
+            logger.warning(
+                "%s is not in a CryoSPARC project (no project.json two folders up): "
+                "its paths are written as real paths",
+                csFile,
+            )
+    for col in _CS_PATH_COLUMNS:
+        # CryoSPARC can mark a path in the project with a leading ">"
+        if col in data and len(data) and isinstance(data[col].iloc[0], str):
+            data[col] = data[col].str.lstrip(">")
+    originals = {}
+    if root is not None:
+        originals = {c: data[c].copy() for c in _CS_PATH_COLUMNS if c in data}
     dataframe_normalize_filename(
         data, alternative_folders, ignore_bad_particle_path, ignore_bad_micrograph_path
     )
+    if root is not None:
+        data.attrs["csparc_root_paths"] = _cs_paths_through_root(
+            data, originals, root, ignore_bad_particle_path
+        )
     return data
 
 
@@ -2638,7 +2815,15 @@ def mrc2mrcs(data: pd.DataFrame) -> pd.DataFrame:
                 continue
 
             folder = mrc_path.parent
-            if not os.access(str(folder), os.W_OK):
+            # a relative path (through a link to a CryoSPARC project, say) is kept
+            # relative, and so is its link's target: both still work when the
+            # STAR file is moved together with what its paths go through
+            relative = not mrc_path.is_absolute()
+            if relative and not os.access(str(folder), os.W_OK):
+                folder = Path("mrc2mrcs")
+                folder.mkdir(exist_ok=True)
+                mrcs_path = folder / (mrc_path.name + "s")
+            elif not os.access(str(folder), os.W_OK):
                 # Put the links beside the STAR when we know it. A relative
                 # "./mrc2mrcs" only resolved from the directory the converter
                 # happened to run in, so the rewritten STAR pointed nowhere
@@ -2664,8 +2849,13 @@ def mrc2mrcs(data: pd.DataFrame) -> pd.DataFrame:
             if not mrcs_path.exists():
                 if mrcs_path.is_symlink():
                     mrcs_path.unlink()
+                target = (
+                    os.path.relpath(mrc_path, mrcs_path.parent)
+                    if relative
+                    else str(mrc_resolved)
+                )
                 try:
-                    os.symlink(str(mrc_resolved), str(mrcs_path))
+                    os.symlink(target, str(mrcs_path))
                 except FileExistsError:
                     pass  # a parallel process made the same link first
         data.loc[:, "filename"] = data["filename"].map(mapping)
