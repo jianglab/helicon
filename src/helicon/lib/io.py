@@ -2643,8 +2643,14 @@ def mrc2mrcs(data: pd.DataFrame) -> pd.DataFrame:
                 # "./mrc2mrcs" only resolved from the directory the converter
                 # happened to run in, so the rewritten STAR pointed nowhere
                 # when read from anywhere else.
+                # images2dataframe stores a list here (one path per input
+                # file), image2dataframe a single path
                 source = data.attrs.get("source_path")
-                candidates = [Path(source).parent] if source else []
+                if isinstance(source, (list, tuple)):
+                    sources = [s for s in source if s]
+                else:
+                    sources = [source] if source else []
+                candidates = [Path(s).parent for s in sources]
                 candidates.append(Path.cwd())
                 for base in candidates:
                     folder = base / "mrc2mrcs"

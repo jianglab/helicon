@@ -759,3 +759,32 @@ class TestMrc2Mrcs:
         link = Path(str(out["rlnImageName"].iloc[0]).split("@", 1)[1])
         assert link.is_absolute()
         assert link == star_dir / "mrc2mrcs" / "mic.mrcs"
+
+    def test_a_list_of_sources_from_images2dataframe_is_accepted(self, tmp_path):
+        # images2star passes its inputs as a list, so source_path is a list
+        # even for one file; Path(list) raised a TypeError
+        mrc_dir = tmp_path / "images"
+        mrc_dir.mkdir()
+        mrc = mrc_dir / "mic.mrc"
+        mrc.touch()
+        cs_dir = tmp_path / "J15"
+        cs_dir.mkdir()
+        data = pd.DataFrame({"rlnImageName": [f"1@{mrc}"]})
+        data.attrs["source_path"] = [str(cs_dir / "J15_020_particles.cs")]
+
+        real_access = io.os.access
+
+        def access(path, mode):
+            if Path(path) == mrc_dir and mode == io.os.W_OK:
+                return False
+            return real_access(path, mode)
+
+        with (
+            patch.object(io.os, "access", side_effect=access),
+            patch.object(io.os, "symlink"),
+        ):
+            out = io.mrc2mrcs(data)
+
+        link = Path(str(out["rlnImageName"].iloc[0]).split("@", 1)[1])
+        assert link == cs_dir / "mrc2mrcs" / "mic.mrcs"
+        assert link.parent.is_dir()
