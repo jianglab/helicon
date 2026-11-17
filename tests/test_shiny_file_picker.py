@@ -317,6 +317,110 @@ def rooted_picker_app(tmp_path_factory):
         yield url, job.parent, job
 
 
+LOCAL_APP = """
+from pathlib import Path
+
+from shiny import App, reactive, ui
+
+import helicon
+from helicon.webApps import local_folder
+
+ROOT = Path(__ROOT__)
+
+
+# what the browser would attach: a folder of the visitor's, under ROOT
+async def attach(key, name):
+    folder = ROOT / name
+    (folder / "Class2D").mkdir(parents=True, exist_ok=True)
+    (folder / "Class2D" / "run_data.star").write_text("x")
+    return local_folder.Attached(name=name, folder=folder, files=1)
+
+
+local_folder.attach = attach
+
+app_ui = ui.page_fluid(
+    ui.div(
+        ui.input_text("path", "File", value=""),
+        helicon.shiny.file_picker_button("browse"),
+        class_="hfp-field",
+    )
+)
+
+def server(input, output, session):
+    chosen = helicon.shiny.file_picker_server(
+        "browse",
+        patterns=("*.star",),
+        title="Pick",
+        start=lambda: input.path(),
+        root=ROOT,
+        local_folders=True,
+    )
+
+    @reactive.effect
+    @reactive.event(chosen)
+    def _():
+        ui.update_text("path", value=chosen())
+
+app = App(app_ui, server)
+"""
+
+
+@pytest.fixture(scope="module")
+def local_picker_app(tmp_path_factory):
+    """A picker of the folders a visitor adds, as in a browser-side copy."""
+    base = tmp_path_factory.mktemp("local_picker")
+    root = base / "local"  # made when the dialog first opens
+    folder = base / "app"
+    folder.mkdir()
+    (folder / "app.py").write_text(LOCAL_APP.replace("__ROOT__", repr(str(root))))
+    for url in _run_app(folder):
+        yield url, root
+
+
+class TestLocalFolderDialog:
+    """In a browser-side copy the dialog adds the folders: one button for all the
+    path fields of an app, as every dialog lists every folder added."""
+
+    def test_it_opens_before_a_folder_is_added_and_offers_the_button(
+        self, page, local_picker_app
+    ):
+        url, root = local_picker_app
+        page.goto(url)
+        page.locator("#browse-open").click()
+        page.get_by_text("No folder of your computer yet").wait_for(timeout=15000)
+        assert _cwd(page) == str(root)
+        button = page.get_by_role("button", name="Add local folder…")
+        assert button.count() == 1
+        # it reports to the picker's own input
+        assert "'browse-local_folder'" in button.get_attribute("onclick")
+
+    def test_the_dialog_goes_into_the_folder_added(self, page, local_picker_app):
+        url, root = local_picker_app
+        page.goto(url)
+        page.locator("#browse-open").click()
+        page.locator(".helicon-local-folder").wait_for(timeout=15000)
+        # what the button sends once the browser has given a folder
+        page.evaluate(
+            "Shiny.setInputValue('browse-local_folder', "
+            "{key: 'k1', name: 'myproject'}, {priority: 'event'})"
+        )
+        project = root / "myproject"
+        page.wait_for_function(
+            f"document.querySelector('.hfp').dataset.cwd === {str(project)!r}"
+        )
+        page.locator(".hfp-row[data-name=Class2D]").wait_for()
+        chips = page.locator(".hfp-chip").evaluate_all(
+            "cs => cs.map(c => c.getAttribute('title'))"
+        )
+        assert chips == [str(root), str(project)]
+        page.locator(".hfp-row[data-name=Class2D]").dblclick()
+        page.locator(".hfp-row[data-name='run_data.star']").dblclick()
+        page.wait_for_selector(".modal", state="detached")
+        assert page.locator("#path").input_value() == str(
+            project / "Class2D" / "run_data.star"
+        )
+
+
 def _open(page, url):
     page.goto(url)
     page.wait_for_selector("#browse-open")

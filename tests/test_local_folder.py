@@ -2,8 +2,9 @@
 
 There are no server files there, so the "server" input source is offered as the folder
 of the visitor's computer they give the page: the same path field, the same file dialog
-(confined to the folder), the same loaders. A choose button above the path field is all a
-tab shows beyond what it shows on a server, and a tab changes nothing but to ask whether
+(confined to the folders given), the same loaders. The dialog's button that adds a folder
+is all it shows beyond what it shows on a server -- one for all the path fields of a tab,
+as every dialog lists every folder given -- and a tab changes nothing but to ask whether
 it can read files by a path (``deployment.has_server_files``).
 """
 
@@ -118,14 +119,13 @@ class TestEveryTabWithFiles:
         labels = _server_labels(page(_tab_ui(module, function)))
         assert labels and all(label == local_folder.LABEL for label in labels)
 
-    def test_each_path_field_has_the_choose_button_above_it(self, name, in_the_browser):
+    def test_the_path_fields_have_no_button_of_their_own(self, name, in_the_browser):
+        # a folder is added in the file dialog, once for all the path fields
         module, function, fields = TABS[name]
         tab = page(_tab_ui(module, function))
-        buttons = _choose_buttons(tab)
-        assert len(buttons) == fields
-        for button in buttons:
-            row = button.parent.find_all(lambda n: "hfp-field" in n.classes())
-            assert len(row) == 1 and button.order < row[0].order
+        rows = tab.root.find_all(lambda n: "hfp-field" in n.classes())
+        assert len(rows) == fields
+        assert not _choose_buttons(tab)
 
     def test_a_server_shows_none_of_it(self, name, on_a_server):
         module, function, _ = TABS[name]
@@ -347,7 +347,7 @@ class TestWhereAFolderGoes:
 
 class TestThePathFieldOfADynamicInput:
     """HelicalProjection, Denovo3D and HILL draw their path field when the input mode
-    is chosen: it must have the button too."""
+    is chosen: it is the same as on a server, its dialog adds the folders."""
 
     def _field(self):
         from shiny import ui
@@ -363,7 +363,8 @@ class TestThePathFieldOfADynamicInput:
 
         html = htmltools.TagList(self._field()).render()["html"]
         tab = Page(html)
-        assert len(_choose_buttons(tab)) == 1
+        assert len(tab.root.find_all(lambda n: "hfp-field" in n.classes())) == 1
+        assert not _choose_buttons(tab)
 
     def test_on_a_server(self, on_a_server):
         import htmltools

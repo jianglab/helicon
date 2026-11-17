@@ -1,18 +1,20 @@
 """A folder of the visitor's own computer, in a browser-side (Shinylive) copy.
 
 There Python runs in the browser and cannot see the disk, so the "server"
-input mode has nothing to list. This gives it something to list: a button asks
-the browser for a folder (the File System Access API: Chrome and Edge), and
+input mode has nothing to list. This gives it something to list: a button of
+the file dialog asks the browser for a folder (the File System Access API: Chrome and Edge), and
 the folder is attached under :data:`ROOT` for Python to read like any other --
 read-only, in place (a file is read when it is opened, not copied when the
 folder is attached), and for as long as the page stays open.
 
 The "server" input mode is then the local folder: :func:`helicon.shiny.source_modes`
-offers it under the name :data:`LABEL`, :func:`helicon.shiny.file_picker_field`
-puts the button above the path field, and :func:`helicon.shiny.file_picker_fill`
-runs the dialog, confined to :data:`ROOT`, and attaches what is chosen. A tab
-changes nothing but to ask :func:`helicon.webApps.deployment.has_server_files`
-where it asked whether it ran on a hosting service.
+offers it under the name :data:`LABEL`, and :func:`helicon.shiny.file_picker_fill`
+runs the dialog confined to :data:`ROOT`, with the button that adds a folder
+(:func:`choose_button`) in it. Every dialog of a page lists every folder added,
+so one button serves all the path fields of an app, and a path field looks as
+it does on a server. A tab changes nothing but to ask
+:func:`helicon.webApps.deployment.has_server_files` where it asked whether it
+ran on a hosting service.
 
 The page keeps the folder's handle in IndexedDB for the worker Python runs in
 to pick up: a handle cannot be sent as an input value.
@@ -193,7 +195,7 @@ def available() -> bool:
     return deployment.is_browser()
 
 
-def choose_button(id, label="Choose local folder"):
+def choose_button(id, label="Add local folder…"):
     """The button that asks the browser for a folder.
 
     Its input (``input[id]``) is set to ``{"key", "name"}`` each time a folder
@@ -217,13 +219,12 @@ def choose_button(id, label="Choose local folder"):
         ui.tags.button(
             label,
             type="button",
-            class_="btn btn-default helicon-local-folder",
+            class_="btn btn-sm btn-outline-primary helicon-local-folder",
             onclick=f"heliconChooseLocalFolder('{resolve_id(id)}')",
             title="Let this page read a folder of your computer, e.g. a RELION "
             "or cryoSPARC project. Nothing is uploaded. The browser does not "
             "follow links (symbolic links, junctions): choose the folder a link "
             "points to.",
-            style="width: 100%; margin-bottom: 5px;",
         ),
     )
 
@@ -443,7 +444,7 @@ def messages(attached):
     return out
 
 
-def local_folder_server(input, id):
+def local_folder_server(input, id, on_attach=None):
     """Attach each folder chosen with :func:`choose_button` of the same id.
 
     Call it in the server function of the module the button is in.
@@ -454,6 +455,8 @@ def local_folder_server(input, id):
         The calling module's inputs.
     id : str
         The button's input id.
+    on_attach : callable, optional
+        ``on_attach(folder)``, with the Path of each folder attached.
 
     Returns
     -------
@@ -495,5 +498,7 @@ def local_folder_server(input, id):
             )
         if attached.folder is not None:
             folder.set(attached.folder)
+            if on_attach is not None:
+                on_attach(attached.folder)
 
     return folder

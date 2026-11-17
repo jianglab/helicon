@@ -178,13 +178,15 @@ A browser-side copy has no server files, so every tab's "server" input source
 (a path field with a Browse button) would have nothing to list. Instead it is
 offered as **local folder**, and works as it does on a lab server:
 
-- a **Choose local folder** button above the path field asks the browser for a
-  folder (the File System Access API: Chrome and Edge only). The folder is
-  mounted read-only at `/local/<name>` in Pyodide's file system; files are read
-  from the disk when opened, not copied, and nothing is uploaded. It stays
-  attached until the page is closed;
 - **Browse...** opens the usual file dialog, confined to `/local`
-  (`file_picker_server(..., root=...)`);
+  (`file_picker_server(..., root=..., local_folders=True)`). It opens even
+  before a folder is given;
+- its **Add local folder…** button asks the browser for a folder (the File
+  System Access API: Chrome and Edge only). The folder is mounted read-only at
+  `/local/<name>` in Pyodide's file system; files are read from the disk when
+  opened, not copied, and nothing is uploaded. It stays attached until the page
+  is closed. Every dialog of the page lists every folder given, so one is
+  enough for all the path fields of an app;
 - the tab's loaders read the path they are given, as for any server file.
 
 The pieces live in `webApps/local_folder.py` and in `lib/shiny_file_picker.py`

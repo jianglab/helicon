@@ -58,6 +58,9 @@ __all__ = [
 # between sessions: on a lab server several people use the same app.
 _MAX_RECENT = 6
 _RECENT_ATTR = "_helicon_recent_folders"
+# The input of the dialog's button that adds a local folder, in a browser-side
+# copy (helicon.webApps.local_folder).
+_LOCAL_FOLDER_INPUT = "local_folder"
 
 _FOLDER_SVG = (
     '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">'
@@ -662,6 +665,7 @@ def file_picker_server(
     start=None,
     max_entries=5000,
     root=None,
+    local_folders=False,
 ):
     """Run a file picker opened by :func:`file_picker_button` of the same id.
 
@@ -683,6 +687,11 @@ def file_picker_server(
         and has no Home or working-folder shortcuts. For the one folder an app
         may show (in a browser-side copy, the folder the visitor chose), which
         also lets the dialog open where the app has no server files to show.
+    local_folders : bool, optional
+        In a browser-side copy: the dialog has the button that adds a folder of
+        the visitor's computer in ``root`` (see
+        :mod:`helicon.webApps.local_folder`), opens before there is one, and
+        goes into each folder added.
 
     Returns
     -------
@@ -726,11 +735,19 @@ def file_picker_server(
         cwd.set(folder)
         stamp.set(stamp() + 1)
 
+    if local_folders:
+        from helicon.webApps import local_folder
+
+        local_folder.local_folder_server(input, _LOCAL_FOLDER_INPUT, on_attach=go)
+
     @reactive.effect
     @reactive.event(input.open)
     def _open():
         if _server_files_refused(top):
             return
+        if local_folders and top is not None:
+            # before the first folder is added: open, to offer the button
+            top.mkdir(parents=True, exist_ok=True)
         if top is not None and not top.is_dir():
             ui.notification_show(
                 "There is no folder to browse yet: choose one first.", type="warning"
@@ -762,7 +779,12 @@ def file_picker_server(
         )
 
     def _dialog():
-        tools = [
+        tools = []
+        if local_folders:
+            from helicon.webApps import local_folder
+
+            tools.append(local_folder.choose_button(_LOCAL_FOLDER_INPUT))
+        tools += [
             ui.tags.input(
                 type="search",
                 class_="form-control form-control-sm hfp-filter",
@@ -908,6 +930,12 @@ def file_picker_server(
         if top is not None:
             folders = [f for f in folders if _inside(top, f)]
             fixed = [(top.name or str(top), top)]
+            if local_folders and top.is_dir():
+                # every folder added, whichever path field it was added for
+                fixed += sorted(
+                    ((d.name, d) for d in top.iterdir() if d.is_dir()),
+                    key=lambda x: x[0].lower(),
+                )
         else:
             fixed = [("Home", Path.home()), ("Working folder", Path.cwd())]
         for label, folder in fixed + [
@@ -979,7 +1007,12 @@ def file_picker_server(
                 f'<td class="hfp-size">{size}</td><td class="hfp-time">{when}</td></tr>'
             )
         notes = []
-        if not entries:
+        if not entries and local_folders and here == top:
+            notes.append(
+                "No folder of your computer yet: Add local folder… lets this page "
+                "read one. Nothing is uploaded."
+            )
+        elif not entries:
             notes.append(
                 "No folders or matching files here."
                 + (
@@ -1029,23 +1062,12 @@ def file_picker_field(field, picker_id, enabled=True, **button):
     Returns
     -------
     htmltools.Tag
-        In a browser-side copy, with the button that gives the page a folder
-        of the visitor's computer above it (see
-        :mod:`helicon.webApps.local_folder`).
+        The same in a browser-side copy: the folders of the visitor's computer
+        are added in the dialog (see :func:`file_picker_fill`).
     """
     if not enabled:
         return field
-    from helicon.webApps import local_folder
-
-    row = ui.div(field, file_picker_button(picker_id, **button), class_="hfp-field")
-    if not local_folder.available():
-        return row
-    return ui.div(local_folder.choose_button(_folder_input_id(picker_id)), row)
-
-
-def _folder_input_id(picker_id):
-    """The input of the button that chooses the local folder of a picker."""
-    return f"{picker_id}_local_folder"
+    return ui.div(field, file_picker_button(picker_id, **button), class_="hfp-field")
 
 
 def file_picker_fill(
@@ -1078,7 +1100,8 @@ def file_picker_fill(
     root : str or Path, optional
         Confine the dialog to this folder (see :func:`file_picker_server`).
         In a browser-side copy, the folders the visitor gives the page (see
-        :mod:`helicon.webApps.local_folder`), whatever is given here.
+        :mod:`helicon.webApps.local_folder`), whatever is given here; the
+        dialog then has the button that adds one.
 
     Returns
     -------
@@ -1088,15 +1111,16 @@ def file_picker_fill(
     from helicon.webApps import local_folder
 
     update = update or ui.update_text
-    if local_folder.available():
+    local = local_folder.available()
+    if local:
         root = local_folder.ROOT
-        local_folder.local_folder_server(input, _folder_input_id(picker_id))
     chosen = file_picker_server(
         picker_id,
         patterns=patterns,
         title=title,
         start=lambda: input[field_id](),
         root=root,
+        local_folders=local,
     )
 
     @reactive.effect

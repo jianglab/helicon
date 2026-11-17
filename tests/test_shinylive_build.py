@@ -460,22 +460,35 @@ class TestEveryTabLocalFolder:
                 pass
             _dismiss_popups(page, app)
         app.get_by_label("local folder").first.check()
-        app.get_by_role("button", name="Choose local folder").first.click()
-        app.locator(".shiny-notification").filter(has_text="2 files").wait_for(
-            timeout=60_000
-        )
-        _dismiss_popups(page, app)  # one may have come while the folder was read
         app.locator(".hfp-field button").first.click()
-        app.locator(".hfp-row").first.wait_for(timeout=30_000)
-        # the folders given, and nothing above them
-        assert app.locator(".hfp").get_attribute("data-cwd") == "/local"
-        names = app.locator(".hfp-row").evaluate_all(
-            "rs => rs.map(r => r.dataset.name)"
-        )
-        assert names == ["myproject"]
-        assert app.locator(".hfp-crumb").evaluate_all("cs => cs.map(c => c.title)") == [
-            "/local"
-        ]
+        _add_the_folder_in_the_dialog(app)
+
+
+def _add_the_folder_in_the_dialog(app):
+    """In the dialog just opened, before any folder is given: give one.
+
+    The dialog opens anyway, empty, with the one button that adds a folder (the
+    path fields have none of their own), and goes into the folder once added.
+    """
+    dialog = app.locator(".hfp")
+    dialog.get_by_text("No folder of your computer yet").wait_for(timeout=30_000)
+    assert dialog.get_attribute("data-cwd") == "/local"
+    assert app.locator(".helicon-local-folder").count() == 1
+    app.get_by_role("button", name="Add local folder…").click()
+    app.locator(".shiny-notification").filter(has_text="2 files").wait_for(
+        timeout=60_000
+    )
+    app.locator(".hfp[data-cwd='/local/myproject']").wait_for(timeout=30_000)
+    app.locator(".hfp-row[data-name=Class2D]").wait_for(timeout=30_000)
+    # nothing above the folders given; the folder added is a place of its own
+    assert app.locator(".hfp-crumb").evaluate_all("cs => cs.map(c => c.title)") == [
+        "/local",
+        "/local/myproject",
+    ]
+    assert app.locator(".hfp-chip").evaluate_all("cs => cs.map(c => c.title)") == [
+        "/local",
+        "/local/myproject",
+    ]
 
 
 class TestWhereIsMyClassLocalFolder:
@@ -491,30 +504,8 @@ class TestWhereIsMyClassLocalFolder:
         assert modes.evaluate_all("els => els.map(e => e.value)") == ["server", "url"]
         app.get_by_label("local folder").check()
         browse = app.locator("button[id$=star_browse-open]")
-
-        # nothing to browse before a folder is given
         browse.click()
-        app.locator(".shiny-notification").filter(
-            has_text="no folder to browse yet"
-        ).wait_for(timeout=30_000)
-
-        app.get_by_role("button", name="Choose local folder").click()
-        app.locator(".shiny-notification").filter(has_text="2 files").wait_for(
-            timeout=60_000
-        )
-
-        # the dialog shows the folders given and nothing above them
-        browse.click()
-        app.locator(".hfp-row").first.wait_for(timeout=30_000)
-        assert app.locator(".hfp").get_attribute("data-cwd") == "/local"
-        names = app.locator(".hfp-row").evaluate_all(
-            "rs => rs.map(r => r.dataset.name)"
-        )
-        assert names == ["myproject"]
-        assert app.locator(".hfp-crumb").evaluate_all("cs => cs.map(c => c.title)") == [
-            "/local"
-        ]
-        app.locator(".hfp-row[data-name=myproject]").dblclick()
+        _add_the_folder_in_the_dialog(app)
         app.locator(".hfp-row[data-name=Class2D]").dblclick()
         app.locator(".hfp-row[data-name=job001]").dblclick()
         app.locator(".hfp-row[data-name='run_it025_data.star']").dblclick()
