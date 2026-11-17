@@ -2688,9 +2688,11 @@ def dataframe_cryosparc_to_relion(data: pd.DataFrame) -> pd.DataFrame:
     # Using the established formula from pyem:
     #   tilt_mrad = arcsin(tilt_A / cs_mm * 1e-7) * 1e3
     # sign convention: positive mrad corresponds to positive Å displacement
-    if "ctf/tilt_A" in data and "ctf/cs_mm" in data:
+    # cryoSPARC leaves the tilt at zero until a CTF refinement fits it; zero is
+    # also RELION's value without the columns, so they are left out then
+    tilt_vals = np.stack(data["ctf/tilt_A"].values) if "ctf/tilt_A" in data else None
+    if tilt_vals is not None and "ctf/cs_mm" in data and np.any(tilt_vals != 0):
         cs_mm = data["ctf/cs_mm"].values
-        tilt_vals = np.stack(data["ctf/tilt_A"].values)
         tilt_x_A = tilt_vals[:, 0]
         tilt_y_A = tilt_vals[:, 1]
         ret["rlnBeamTiltX"] = (np.arcsin(tilt_x_A / cs_mm * 1e-7) * 1e3).round(8)
@@ -2723,13 +2725,19 @@ def dataframe_cryosparc_to_relion(data: pd.DataFrame) -> pd.DataFrame:
                 "Run CtfRefine in RELION to fit tetrafoil from the data."
             )
 
-    # Anisotropic magnification: direct copy (matches pyem convention)
+    # Anisotropic magnification. cryoSPARC stores the deviation of the 2x2
+    # magnification matrix from the identity, row by row: it leaves it at zero
+    # until a CTF refinement fits it, and refines particles with that zero. RELION's
+    # rlnMagMat is the matrix itself, so it is the identity plus the deviation; a
+    # zero matrix would map every frequency to the origin. The identity is also
+    # RELION's value without the columns, so they are left out when it is all zero.
     if "ctf/anisomag" in data:
-        anisomag_vals = np.stack(data["ctf/anisomag"].values)
-        ret["rlnMagMat00"] = anisomag_vals[:, 0]
-        ret["rlnMagMat01"] = anisomag_vals[:, 1]
-        ret["rlnMagMat10"] = anisomag_vals[:, 2]
-        ret["rlnMagMat11"] = anisomag_vals[:, 3]
+        anisomag_vals = np.stack(data["ctf/anisomag"].values).reshape(len(data), 4)
+        if np.any(anisomag_vals != 0):
+            ret["rlnMagMat00"] = 1.0 + anisomag_vals[:, 0]
+            ret["rlnMagMat01"] = anisomag_vals[:, 1]
+            ret["rlnMagMat10"] = anisomag_vals[:, 2]
+            ret["rlnMagMat11"] = 1.0 + anisomag_vals[:, 3]
 
     # Exposure group → optics group
     for exp_col in [

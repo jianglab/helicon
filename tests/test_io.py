@@ -337,12 +337,12 @@ class TestIo(object):
         assert "rlnBeamTiltY" in r.columns
 
     def test_dataframe_convert_anisomag(self):
-        """Test ctf/anisomag → rlnMagMat00-11 direct copy."""
+        """ctf/anisomag is the deviation from the identity; rlnMagMat the matrix."""
         cs_df = pd.DataFrame(
             {
                 "ctf/anisomag": [
-                    np.array([1.0, 0.0, 0.0, 1.0]),
-                    np.array([1.05, 0.02, -0.01, 0.98]),
+                    np.array([0.0, 0.0, 0.0, 0.0]),
+                    np.array([0.05, 0.02, -0.01, -0.02]),
                 ],
                 "blob/path": ["/a.mrc", "/a.mrc"],
                 "blob/idx": [0, 1],
@@ -350,21 +350,57 @@ class TestIo(object):
         )
         cs_df.attrs["convention"] = "cryosparc"
         r = io.dataframe_cryosparc_to_relion(cs_df)
-        assert r["rlnMagMat00"].iloc[0] == 1.0
-        assert r["rlnMagMat01"].iloc[0] == 0.0
-        assert r["rlnMagMat10"].iloc[0] == 0.0
-        assert r["rlnMagMat11"].iloc[0] == 1.0
-        assert r["rlnMagMat00"].iloc[1] == 1.05
-        assert r["rlnMagMat01"].iloc[1] == 0.02
-        assert r["rlnMagMat10"].iloc[1] == -0.01
-        assert r["rlnMagMat11"].iloc[1] == 0.98
+        mags = "rlnMagMat00 rlnMagMat01 rlnMagMat10 rlnMagMat11".split()
+        np.testing.assert_allclose(r[mags].iloc[0], [1.0, 0.0, 0.0, 1.0])
+        np.testing.assert_allclose(r[mags].iloc[1], [1.05, 0.02, -0.01, 0.98])
+
+    def test_unrefined_anisomag_and_tilt_are_left_out(self):
+        """cryoSPARC's zeros before a CTF refinement: RELION's defaults, no columns.
+
+        Copied as they were, the zeros made an all-zero magnification matrix in the
+        optics group, which maps every frequency to the origin.
+        """
+        cs_df = pd.DataFrame(
+            {
+                "ctf/anisomag": [np.zeros(4), np.zeros(4)],
+                "ctf/tilt_A": [np.zeros(2), np.zeros(2)],
+                "ctf/cs_mm": [2.7, 2.7],
+                "blob/path": ["/a.mrc", "/a.mrc"],
+                "blob/idx": [0, 1],
+            }
+        )
+        cs_df.attrs["convention"] = "cryosparc"
+        r = io.dataframe_cryosparc_to_relion(cs_df)
+        assert not [c for c in r if c.startswith(("rlnMagMat", "rlnBeamTilt"))]
+
+    def test_unrefined_anisomag_reaches_no_optics_group(self, tmp_path):
+        """The star file written from an unrefined .cs table has no MagMat."""
+        cs_df = pd.DataFrame(
+            {
+                "ctf/anisomag": [np.zeros(4), np.zeros(4)],
+                "ctf/tilt_A": [np.zeros(2), np.zeros(2)],
+                "ctf/accel_kv": [300.0, 300.0],
+                "ctf/cs_mm": [2.7, 2.7],
+                "ctf/amp_contrast": [0.1, 0.1],
+                "blob/psize_A": [1.0, 1.0],
+                "blob/path": ["/a.mrcs", "/a.mrcs"],
+                "blob/idx": [0, 1],
+            }
+        )
+        cs_df.attrs["convention"] = "cryosparc"
+        star = tmp_path / "out.star"
+        io.dataframe2star(cs_df, str(star))
+        text = star.read_text()
+        assert "_rlnMagMat" not in text
+        assert "_rlnBeamTilt" not in text
+        assert "_rlnVoltage" in text
 
     def test_dataframe_convert_highorder_aberrations_preserve_other_cols(self):
         """Ensure tilt/anisomag conversion doesn't break other column conversions."""
         cs_df = pd.DataFrame(
             {
                 "ctf/tilt_A": [np.array([500.0, 300.0])],
-                "ctf/anisomag": [np.array([1.0, 0.0, 0.0, 1.0])],
+                "ctf/anisomag": [np.array([0.01, 0.0, 0.0, -0.01])],
                 "ctf/df1_A": [10000.0],
                 "ctf/df2_A": [9500.0],
                 "ctf/df_angle_rad": [0.5],
