@@ -189,6 +189,81 @@ class TestMain:
         with pytest.raises(HeliconError):
             update.main(_args(to="latest"))
 
+    def test_head_on_pip_installs_resolved_commit(self, monkeypatch):
+        _installed(monkeypatch, "2026.9", commit="1111111")
+        sha = "abcdef1234567890abcdef1234567890abcdef12"
+        monkeypatch.setattr(update, "head_on_github", lambda: sha)
+        ran = []
+        monkeypatch.setattr(update, "_run", lambda cmd, cwd=None: ran.append(cmd) or "")
+        update.main(_args(to="head"))
+        assert ran[0][1:5] == ["-m", "pip", "install", "--upgrade"]
+        assert ran[0][-1] == f"git+{update.GITHUB_URL}@{sha}"
+
+    def test_head_on_checkout_updates_to_resolved_commit(self, monkeypatch):
+        _installed(monkeypatch, "2026.10.dev1", kind="checkout", commit="1111111")
+        sha = "abcdef1234567890abcdef1234567890abcdef12"
+        monkeypatch.setattr(update, "head_on_github", lambda: sha)
+        got = []
+        monkeypatch.setattr(
+            update, "update_checkout", lambda target: got.append(target) or "ok"
+        )
+        update.main(_args(to="HEAD"))
+        assert got == [sha]
+
+    def test_already_at_head_does_not_update(self, monkeypatch, capsys):
+        sha = "abcdef1234567890abcdef1234567890abcdef12"
+        _installed(monkeypatch, "2026.10.dev1", kind="checkout", commit="abcdef1")
+        monkeypatch.setattr(update, "head_on_github", lambda: sha)
+        monkeypatch.setattr(
+            update, "update_checkout", lambda *a: pytest.fail("must not touch")
+        )
+        update.main(_args(to="HEAD"))
+        assert "already at HEAD" in capsys.readouterr().out
+
+    def test_head_check_only_reports(self, monkeypatch, capsys):
+        sha = "abcdef1234567890abcdef1234567890abcdef12"
+        _installed(monkeypatch, "2026.10.dev1", commit="1111111")
+        monkeypatch.setattr(update, "head_on_github", lambda: sha)
+        monkeypatch.setattr(
+            update, "update_installed", lambda *a, **k: pytest.fail("must not install")
+        )
+        update.main(_args(to="head", check=True))
+        assert "abcdef1" in capsys.readouterr().out
+
+    def test_commit_on_pip_installs_that_commit(self, monkeypatch):
+        _installed(monkeypatch, "2026.9", commit="1111111")
+        ran = []
+        monkeypatch.setattr(update, "_run", lambda cmd, cwd=None: ran.append(cmd) or "")
+        update.main(_args(to="deadbee"))
+        assert ran[0][-1] == f"git+{update.GITHUB_URL}@deadbee"
+
+    def test_commit_on_checkout_updates_to_that_commit(self, monkeypatch):
+        _installed(monkeypatch, "2026.10.dev1", kind="checkout", commit="1111111")
+        got = []
+        monkeypatch.setattr(
+            update, "update_checkout", lambda target: got.append(target) or "ok"
+        )
+        update.main(_args(to="deadbee"))
+        assert got == ["deadbee"]
+
+    def test_already_at_commit_does_not_update(self, monkeypatch, capsys):
+        _installed(monkeypatch, "2026.10.dev1", kind="checkout", commit="deadbee")
+        monkeypatch.setattr(
+            update, "update_checkout", lambda *a: pytest.fail("must not touch")
+        )
+        update.main(_args(to="deadbee12345"))
+        assert "already at deadbee12345" in capsys.readouterr().out
+
+    def test_head_on_github_parses_ls_remote(self, monkeypatch):
+        sha = "abcdef1234567890abcdef1234567890abcdef12"
+        monkeypatch.setattr(update, "_run", lambda cmd, cwd=None: f"{sha}\tHEAD\n")
+        assert update.head_on_github() == sha
+
+    def test_head_on_github_missing_is_error(self, monkeypatch):
+        monkeypatch.setattr(update, "_run", lambda cmd, cwd=None: "")
+        with pytest.raises(HeliconError):
+            update.head_on_github()
+
     def test_without_a_terminal_it_will_not_guess(self, monkeypatch):
         _installed(monkeypatch, "2026.9")
         monkeypatch.setattr(update, "latest_release", lambda: ("2026.10", "pypi"))
@@ -263,6 +338,36 @@ class TestCheckoutUpdate:
     def test_an_unknown_tag_is_an_error(self, repos):
         with pytest.raises(HeliconError):
             update.update_checkout("v9.9")
+
+    def test_a_branch_moves_forward_to_head(self, repos):
+        public, checkout = repos
+        env = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        (public / "f.txt").write_text("3")
+        _git(public, *env, "commit", "-qam", "three")
+        msg = update.update_checkout("HEAD")
+        assert "HEAD" in msg
+        assert (checkout / "f.txt").read_text() == "3"
+
+    def test_a_branch_moves_forward_to_a_specific_commit(self, repos):
+        public, checkout = repos
+        env = ["-c", "user.name=t", "-c", "user.email=t@t"]
+        (public / "f.txt").write_text("3")
+        _git(public, *env, "commit", "-qam", "three")
+        sha3 = subprocess.run(
+            ["git", "-C", str(public), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        (public / "f.txt").write_text("4")
+        _git(public, *env, "commit", "-qam", "four")
+        msg = update.update_checkout(sha3[:7])
+        assert sha3[:7] in msg
+        assert (checkout / "f.txt").read_text() == "3"
+
+    def test_an_unknown_commit_is_an_error(self, repos):
+        with pytest.raises(HeliconError, match="not found"):
+            update.update_checkout("deadbeef1234")
 
 
 class _FakeFile:
