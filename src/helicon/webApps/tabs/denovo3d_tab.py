@@ -429,8 +429,41 @@ def denovo3d_tab_server(input, output, session):
             hcrop=horizontal_crop_size_rv(),
         )
 
-    def _transformation_card_per_image(i, label, ny, nx):
+    def _picked_image(gallery, n):
+        """The image currently picked in a card-switching gallery.
+
+        These galleries re-render whenever the images they show change -- every
+        edit of a transform does that -- and each render re-selects its initial
+        pick. Starting from the user's pick rather than from image 0 keeps the
+        card being edited in view instead of jumping back to the first image.
+
+        Parameters
+        ----------
+        gallery : str
+            The gallery's input id.
+        n : int
+            The number of images it shows.
+
+        Returns
+        -------
+        int
+            The picked index, or 0 before any pick or when it is out of range.
+        """
+        with reactive.isolate():
+            try:
+                sel = input[gallery]()
+            except SilentException:
+                return 0
+        try:
+            idx = int(sel[0])
+        except (TypeError, ValueError, IndexError):
+            return 0
+        return idx if 0 <= idx < n else 0
+
+    def _transformation_card_per_image(i, label, ny, nx, visible=None):
         """The full transform card for one image, with per-image input ids."""
+        if visible is None:
+            visible = i == 0
         d = _pi_defaults(i)
         slider = input.dn_input_ui_type() == "Slider"
         num = helicon.shiny.slider if slider else ui.input_numeric
@@ -510,8 +543,8 @@ def denovo3d_tab_server(input, output, session):
             **{"data-pi": str(i)},
             # A minimum width so the three slider columns and their labels are
             # not squeezed onto several lines, and the buttons below fit on one.
-            # Only the first card starts visible; the gallery click swaps them.
-            style="min-width: 430px;" + ("" if i == 0 else " display: none;"),
+            # Only the picked card starts visible; the gallery click swaps them.
+            style="min-width: 430px;" + ("" if visible else " display: none;"),
         )
 
     # ── Helper: UI for single-image transformation controls ──────────
@@ -1231,7 +1264,13 @@ def denovo3d_tab_server(input, output, session):
             # the joint route works, instead of stacking a card per image.
             enable_selection=True,
             allow_multiple_selection=False,
-            initial_selected_indices=reactive.value([0]),
+            initial_selected_indices=reactive.value(
+                [
+                    _picked_image(
+                        "dn_stitch_active_image", len(selected_images_rotated_shifted())
+                    )
+                ]
+            ),
             display_dashed_line=input.dn_show_center_line(),
         )
 
@@ -1281,6 +1320,7 @@ def denovo3d_tab_server(input, output, session):
             style="display: flex; flex-direction: column; align-items: flex-start; gap: 10px; margin-bottom: 0"
         )
 
+        picked = _picked_image("dn_stitch_active_image", n_images_selected)
         for i, label in enumerate(selected_images_labels()):
             curr_counter = i
             container.append(
@@ -1289,7 +1329,7 @@ def denovo3d_tab_server(input, output, session):
                     shift_scale=shift_scale,
                     index=i,
                     label=str(label),
-                    visible=(i == 0),
+                    visible=(i == picked),
                     initial=transferred[i],
                 )
             )
@@ -1440,7 +1480,18 @@ def denovo3d_tab_server(input, output, session):
             # controls take one card's worth of space instead of N.
             enable_selection=multi,
             allow_multiple_selection=False,
-            initial_selected_indices=reactive.value([0] if multi else []),
+            initial_selected_indices=reactive.value(
+                [
+                    _picked_image(
+                        "dn_active_image",
+                        len(
+                            selected_images_thresholded_rotated_shifted_cropped() or []
+                        ),
+                    )
+                ]
+                if multi
+                else []
+            ),
             display_dashed_line=input.dn_show_center_line(),
         )
 
@@ -1615,13 +1666,16 @@ def denovo3d_tab_server(input, output, session):
             ny, nx = np.shape(imgs[0])
         else:
             ny, nx = 128, 128
+        picked = _picked_image("dn_active_image", len(labels))
         return ui.div(
             ui.div(
                 "Per-image transform (click an image to edit it):",
                 style="font-weight: bold; margin-bottom: 4px;",
             ),
             *[
-                _transformation_card_per_image(i, label, int(ny), int(nx))
+                _transformation_card_per_image(
+                    i, label, int(ny), int(nx), visible=(i == picked)
+                )
                 for i, label in enumerate(labels)
             ],
             style="display: flex; flex-direction: column; gap: 4px; margin-bottom: 0;",
