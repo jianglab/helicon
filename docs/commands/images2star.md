@@ -83,7 +83,8 @@ positional arguments:
 options:
   -h, --help            show this help message and exit
   --csparcPassthroughFiles <filename> [<filename> ...]
-                        input cryosparc v2 passthrough file(s)
+                        input cryosparc v2 passthrough file(s). If not given, the passthrough
+                        file in the job folder of each .cs input is found automatically
   --csparcRootLink <0|1|name>
                         for CryoSPARC .cs input: make a link in the working directory to the
                         CryoSPARC project folder (1: named after the project folder, or the

@@ -577,6 +577,150 @@ class TestCsFromRelionImport:
         assert io._detect_cs_import_origin(cs_file) == []
 
 
+def _save_cs(path, uids, fields=None):
+    """Write a .cs file with these *uids* and extra (name, dtype, values) fields."""
+    fields = fields or []
+    dtype = [("uid", "<u8")] + [(name, dt) for name, dt, _ in fields]
+    table = np.zeros(len(uids), dtype=dtype)
+    table["uid"] = uids
+    for name, _, values in fields:
+        table[name] = values
+    with open(path, "wb") as f:
+        np.save(f, table)
+    return path
+
+
+class TestFindCsPassthrough:
+    """The passthrough file of a job is found by its name and the uids it holds."""
+
+    def test_patch_ctf(self, tmp_path):
+        _save_cs(tmp_path / "exposures_ctf_estimated.cs", range(5))
+        _save_cs(tmp_path / "J6_passthrough_exposures.cs", range(5))
+        _save_cs(tmp_path / "J6_passthrough_exposures_incomplete.cs", [5, 6])
+        found = io.find_cs_passthrough(
+            tmp_path / "exposures_ctf_estimated.cs", uids=np.arange(5)
+        )
+        assert found.name == "J6_passthrough_exposures.cs"
+
+    @pytest.mark.parametrize("which", ["accepted", "rejected"])
+    def test_curate_exposures(self, tmp_path, which):
+        uids = {"accepted": [0, 1, 2, 3], "rejected": [4, 5]}
+        for kind, u in uids.items():
+            _save_cs(tmp_path / f"0_exposures_{kind}.cs", u)
+            _save_cs(tmp_path / f"J8_passthrough_exposures_{kind}.cs", u)
+        _save_cs(tmp_path / "J8_passthrough_exposures_manual_rejected.cs", [5])
+        found = io.find_cs_passthrough(
+            tmp_path / f"0_exposures_{which}.cs", uids=uids[which]
+        )
+        assert found.name == f"J8_passthrough_exposures_{which}.cs"
+
+    def test_select2d(self, tmp_path):
+        _save_cs(tmp_path / "particles_selected.cs", [1, 2])
+        _save_cs(tmp_path / "particles_excluded.cs", [3])
+        _save_cs(tmp_path / "J20_passthrough_particles_selected.cs", [1, 2])
+        _save_cs(tmp_path / "J20_passthrough_particles_excluded.cs", [3])
+        found = io.find_cs_passthrough(tmp_path / "particles_selected.cs", [1, 2])
+        assert found.name == "J20_passthrough_particles_selected.cs"
+
+    def test_class2d(self, tmp_path):
+        _save_cs(tmp_path / "J5_020_particles.cs", [1, 2, 3])
+        _save_cs(tmp_path / "J5_passthrough_particles.cs", [1, 2, 3])
+        found = io.find_cs_passthrough(tmp_path / "J5_020_particles.cs", [1, 2, 3])
+        assert found.name == "J5_passthrough_particles.cs"
+
+    def test_an_unknown_name_is_found_by_its_uids(self, tmp_path):
+        _save_cs(tmp_path / "exposures_ctf_estimated.cs", range(5))
+        _save_cs(tmp_path / "J6_passthrough_exposures_incomplete.cs", [5, 6])
+        _save_cs(tmp_path / "J6_passthrough_exposures_all.cs", range(7))
+        found = io.find_cs_passthrough(
+            tmp_path / "exposures_ctf_estimated.cs", uids=np.arange(5)
+        )
+        assert found.name == "J6_passthrough_exposures_all.cs"
+
+    def test_a_file_without_the_uids_is_not_used(self, tmp_path):
+        _save_cs(tmp_path / "exposures_ctf_estimated.cs", range(5))
+        _save_cs(tmp_path / "J6_passthrough_exposures.cs", [10, 11])
+        found = io.find_cs_passthrough(
+            tmp_path / "exposures_ctf_estimated.cs", uids=np.arange(5)
+        )
+        assert found is None
+
+    def test_a_passthrough_file_has_none(self, tmp_path):
+        _save_cs(tmp_path / "exposures_ctf_estimated.cs", range(5))
+        _save_cs(tmp_path / "J6_passthrough_exposures.cs", range(5))
+        found = io.find_cs_passthrough(
+            tmp_path / "J6_passthrough_exposures.cs", uids=np.arange(5)
+        )
+        assert found is None
+
+    def test_without_uids_only_a_matching_name_is_used(self, tmp_path):
+        _save_cs(tmp_path / "J6_passthrough_exposures_all.cs", range(5))
+        assert io.find_cs_passthrough(tmp_path / "exposures_ctf_estimated.cs") is None
+        _save_cs(tmp_path / "J6_passthrough_exposures.cs", range(5))
+        found = io.find_cs_passthrough(tmp_path / "exposures_ctf_estimated.cs")
+        assert found.name == "J6_passthrough_exposures.cs"
+
+
+class TestCsExposuresPassthrough:
+    """cs2dataframe merges the passthrough of a micrograph job on its own."""
+
+    @staticmethod
+    def _patch_ctf(tmp_path, n=4):
+        project = tmp_path / "P1"
+        mics = project / "J3" / "motioncorrected"
+        mics.mkdir(parents=True)
+        (project / "project.json").write_text("{}")
+        for i in range(n):
+            (mics / f"m{i}.mrc").write_bytes(b"x")
+        job = project / "J6"
+        job.mkdir()
+        _save_cs(
+            job / "exposures_ctf_estimated.cs",
+            range(n),
+            [
+                ("ctf/accel_kv", "<f4", 300.0),
+                ("ctf/cs_mm", "<f4", 2.7),
+                ("ctf/amp_contrast", "<f4", 0.1),
+                ("ctf/df1_A", "<f4", np.arange(n) * 1000.0 + 10000.0),
+                ("ctf/df2_A", "<f4", 9000.0),
+                ("ctf/df_angle_rad", "<f4", 0.0),
+            ],
+        )
+        _save_cs(
+            job / "J6_passthrough_exposures.cs",
+            range(n),
+            [
+                (
+                    "micrograph_blob/path",
+                    "S40",
+                    [f"J3/motioncorrected/m{i}.mrc".encode() for i in range(n)],
+                ),
+                ("micrograph_blob/psize_A", "<f4", 1.0),
+            ],
+        )
+        _save_cs(job / "J6_passthrough_exposures_incomplete.cs", [n, n + 1])
+        return job
+
+    def test_the_micrographs_and_ctf_come_together(self, tmp_path, monkeypatch):
+        job = self._patch_ctf(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        df = io.cs2dataframe(str(job / "exposures_ctf_estimated.cs"))
+        assert len(df) == 4
+        assert list(df["ctf/df1_A"]) == [10000.0, 11000.0, 12000.0, 13000.0]
+        assert [Path(p).name for p in df["micrograph_blob/path"]] == [
+            f"m{i}.mrc" for i in range(4)
+        ]
+
+    def test_a_given_passthrough_file_is_used_instead(self, tmp_path, monkeypatch):
+        job = self._patch_ctf(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(io.HeliconIOError, match="path info"):
+            io.cs2dataframe(
+                str(job / "exposures_ctf_estimated.cs"),
+                passthrough_files=[str(job / "J6_passthrough_exposures_incomplete.cs")],
+            )
+
+
 class TestMergeOpticsGroups:
     @staticmethod
     def _optics(numbers, voltages, names=None):

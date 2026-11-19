@@ -583,7 +583,8 @@ def add_args(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
         metavar="<filename>",
         type=str,
         nargs="+",
-        help="input cryosparc v2 passthrough file(s)",
+        help="input cryosparc v2 passthrough file(s). If not given, the passthrough "
+        "file in the job folder of each .cs input is found automatically",
         default=[],
     )
     parser.add_argument(

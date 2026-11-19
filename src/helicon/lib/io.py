@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import logging, math, os, uuid
+import logging, math, os, re, uuid
 from contextlib import closing, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1733,6 +1733,90 @@ def _cs_paths_through_root(
     return mapping
 
 
+def find_cs_passthrough(csFile: str | Path, uids=None) -> Path | None:
+    """Find the passthrough file of a CryoSPARC .cs output in its job folder.
+
+    A CryoSPARC job writes the parameters it did not change (micrograph paths,
+    CTF from an earlier job, ...) to ``J<n>_passthrough_<output>.cs`` next to
+    its own outputs. The names are not the same for every job or version:
+
+    - Select 2D: ``particles_selected.cs`` / ``J20_passthrough_particles_selected.cs``
+    - Class 2D: ``J5_020_particles.cs`` / ``J5_passthrough_particles.cs``
+    - Curate Exposures: ``0_exposures_accepted.cs`` /
+      ``J8_passthrough_exposures_accepted.cs``
+    - Patch CTF: ``exposures_ctf_estimated.cs`` / ``J6_passthrough_exposures.cs``
+
+    So the candidates (every ``*_passthrough_*.cs`` of the folder) are ranked
+    by name: the output's own name without its ``J<n>_`` and ``<number>_``
+    prefixes, then the plain ``particles.cs`` or ``exposures.cs`` of the same
+    kind, then the others of that kind, then the rest. Given *uids*, the
+    candidate holding the most of them wins, ties going to the better name, and
+    one that holds none of them (the rejected or incomplete sets) is never
+    chosen.
+
+    Parameters
+    ----------
+    csFile : str or Path
+        The .cs output file.
+    uids : array-like, optional
+        The ``uid`` column of *csFile*. Without it, only a candidate of the
+        output's own name or plain kind is returned.
+
+    Returns
+    -------
+    Path or None
+        The passthrough file, or None if there is none (or *csFile* is a
+        passthrough file itself).
+    """
+    p = Path(csFile)
+    if "_passthrough_" in p.name:
+        return None
+    candidates = [
+        f for f in sorted(p.parent.glob("*_passthrough_*.cs")) if f.name != p.name
+    ]
+    if not candidates:
+        return None
+    stem = re.sub(r"^(?:J\d+_|\d+_)+", "", p.name)
+    if "particle" in stem:
+        kind = "particles"
+    elif "exposure" in stem:
+        kind = "exposures"
+    else:
+        kind = stem.split("_")[0].removesuffix(".cs")
+
+    def rank(f: Path) -> int:
+        rest = f.name.split("_passthrough_", 1)[1]
+        if rest == stem:
+            return 0
+        if rest == f"{kind}.cs":
+            return 1
+        if rest.startswith(kind):
+            return 2
+        return 3
+
+    candidates.sort(key=rank)
+    if uids is None:
+        return candidates[0] if rank(candidates[0]) <= 1 else None
+
+    uids = np.asarray(uids)
+    if not len(uids):
+        return candidates[0] if rank(candidates[0]) <= 1 else None
+    best, best_count = None, 0
+    for f in candidates:
+        try:
+            cand = np.load(f, mmap_mode="r", allow_pickle=False)
+            if cand.dtype.names is None or "uid" not in cand.dtype.names:
+                continue
+            count = int(np.isin(uids, np.asarray(cand["uid"])).sum())
+        except (OSError, ValueError):
+            continue
+        if count > best_count:
+            best, best_count = f, count
+            if count == len(uids):
+                break
+    return best
+
+
 def cs2dataframe(
     csFile: str,
     passthrough_files: list[str] = [],
@@ -1754,8 +1838,8 @@ def cs2dataframe(
     csFile : str
         Path to the .cs file.
     passthrough_files : list of str, optional
-        List of additional .cs passthrough files to merge. If empty,
-        attempts to auto-discover a matching passthrough file.
+        List of additional .cs passthrough files to merge. If empty, the
+        passthrough file of the job is looked for (:func:`find_cs_passthrough`).
     alternative_folders : list of str, optional
         Alternative directory paths to search when resolving relative
         file references.
@@ -1801,15 +1885,10 @@ def cs2dataframe(
     if passthrough_files:
         passthrough_files_final = passthrough_files * 1
     else:
-        passthrough_files_final = []
-        p = Path(csFile)
-        if p.name.startswith("particles_"):
-            ptFile = f"*J[0-9]*_passthrough_{p.name}"  # Select2D
-        else:
-            ptFile = "*J[0-9]*_passthrough_particles.cs"  # Class2D
-        ptfs = list(p.parent.glob(ptFile))
-        if ptfs:
-            passthrough_files_final.append(ptfs[0])
+        found = find_cs_passthrough(csFile, uids=cs["uid"] if "uid" in data else None)
+        passthrough_files_final = [found] if found is not None else []
+        if found is not None:
+            logger.info("%s: merging the passthrough file %s", csFile, found.name)
     if passthrough_files_final:
         extra_data = []
         for f in passthrough_files_final:
