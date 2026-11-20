@@ -226,7 +226,11 @@ def download_file_from_url(
     -------
     file object or str
         Opened file (readable binary), or with ``return_filename`` and
-        ``target_file_name`` the name of the file written.
+        ``target_file_name`` the name of the file written. A download without
+        ``target_file_name`` is a named temporary file that can be opened
+        again by its ``name`` (on Windows too) while the object is alive; it
+        is deleted when the object leaves a ``with`` block or is
+        garbage-collected, so keep a reference until done with the name.
 
     Raises
     ------
@@ -281,9 +285,15 @@ def download_file_from_url(
             partial.unlink(missing_ok=True)
             raise
         return str(target) if return_filename else open(target, "rb")
+    suffix = "." + url.split("/")[-1]
+    # Callers read the download by name (mrcfile.open(fileobj.name), ...). With
+    # the default delete_on_close=True, Windows opens the file with
+    # O_TEMPORARY, which forbids any second open while this object holds it:
+    # every URL load failed there with PermissionError. delete_on_close=False
+    # leaves it openable by name on every platform; it is still removed when
+    # the object is garbage-collected or leaves a ``with`` block.
+    fileobj = tempfile.NamedTemporaryFile(suffix=suffix, delete_on_close=False)
     try:
-        suffix = "." + url.split("/")[-1]
-        fileobj = tempfile.NamedTemporaryFile(suffix=suffix)
         with _get(url, stream=True, timeout=_request_timeout()) as r:
             r.raise_for_status()  # Check for request success
             for chunk in r.iter_content(chunk_size=1 << 20):
@@ -291,9 +301,14 @@ def download_file_from_url(
         fileobj.flush()  # so readers that open fileobj.name see the data
         fileobj.seek(0)
         return fileobj
-    except requests.exceptions.RequestException:
-        logger.error("Failed to download %s", url, exc_info=True)
-        raise IOError(f"ERROR: failed to down {url}")
+    except BaseException as e:
+        # close and remove the partial download now, not whenever the
+        # traceback holding it is freed
+        fileobj.__exit__(None, None, None)
+        if isinstance(e, requests.exceptions.RequestException):
+            logger.error("Failed to download %s", url, exc_info=True)
+            raise IOError(f"ERROR: failed to download {url}") from e
+        raise
 
 
 def get_emdb_id(label: str) -> str | None:
