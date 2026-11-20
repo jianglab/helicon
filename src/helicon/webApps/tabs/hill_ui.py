@@ -5,6 +5,7 @@ import helicon
 from shiny import ui, module
 from shinywidgets import output_widget
 from .. import auto_method_ui, deployment
+from .hill_bookmark import SEARCH_RISES, SEARCH_TWISTS
 
 
 # One row, whatever the sidebar's width: the pieces wrap rather than overflow,
@@ -189,8 +190,9 @@ def hill_tab_ui():
                                     ),
                                     "Search the layer lines of the selected images for "
                                     "the helical symmetries that explain them, best "
-                                    "first. Uses the filament diameter (above) and the "
-                                    "resolution limit X (Parameters tab); several class "
+                                    "first. Uses the filament diameter (above), the "
+                                    "resolution limit X and the search ranges of twist "
+                                    "and rise (Parameters tab); several class "
                                     "averages of one helix do better than one.",
                                 ),
                                 class_="hill-suggest-button",
@@ -234,6 +236,50 @@ def hill_tab_ui():
                                     ),
                                     col_widths=6,
                                     style="align-items: flex-end;",
+                                ),
+                                ui.layout_columns(
+                                    ui.input_numeric(
+                                        "hill_search_twist_min",
+                                        "Search twist from (°)",
+                                        value=SEARCH_TWISTS[0],
+                                        min=0.1,
+                                        step=1.0,
+                                        update_on="blur",
+                                    ),
+                                    ui.input_numeric(
+                                        "hill_search_twist_max",
+                                        "to (°)",
+                                        value=SEARCH_TWISTS[1],
+                                        min=0.1,
+                                        step=1.0,
+                                        update_on="blur",
+                                    ),
+                                    ui.input_numeric(
+                                        "hill_search_rise_min",
+                                        "Search rise from (Å)",
+                                        value=SEARCH_RISES[0],
+                                        min=0.1,
+                                        step=0.5,
+                                        update_on="blur",
+                                    ),
+                                    ui.input_numeric(
+                                        "hill_search_rise_max",
+                                        "to (Å)",
+                                        value=SEARCH_RISES[1],
+                                        min=0.1,
+                                        step=0.5,
+                                        update_on="blur",
+                                    ),
+                                    col_widths=6,
+                                    style="align-items: flex-end;",
+                                ),
+                                ui.p(
+                                    "The ranges 'Suggest csym, twist and rise' searches. "
+                                    "Each csym is searched up to its own largest twist, "
+                                    "180°/csym (180° for C1, 60° for C3): beyond it are "
+                                    "the same helices again.",
+                                    class_="text-muted",
+                                    style="font-size: 0.85em;",
                                 ),
                                 value="hill_params_symmetry",
                             ),

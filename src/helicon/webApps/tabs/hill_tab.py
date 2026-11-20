@@ -128,6 +128,37 @@ def _as_csym(value) -> int:
     return max(1, int(round(float(value))))
 
 
+def _search_ranges(twist_min, twist_max, rise_min, rise_max):
+    """The twist and rise ranges of the symmetry search, or why they cannot be.
+
+    Parameters
+    ----------
+    twist_min, twist_max : float or None
+        Degrees, as the inputs hold them (None when a box was emptied).
+    rise_min, rise_max : float or None
+        A.
+
+    Returns
+    -------
+    tuple or str
+        ``((twist_min, twist_max), (rise_min, rise_max))`` as floats, or a message
+        for the user when a box is empty, not positive or the range is empty.
+    """
+    values = (twist_min, twist_max, rise_min, rise_max)
+    try:
+        values = tuple(float(v) for v in values)
+    except (TypeError, ValueError):
+        return "Fill in the search ranges of twist and rise (Parameters tab)."
+    if not all(np.isfinite(v) and v > 0 for v in values):
+        return "The search ranges of twist and rise must be positive."
+    t0, t1, r0, r1 = values
+    if t0 >= t1 or r0 >= r1:
+        return "Each search range must start below where it ends."
+    if t0 > 180.0:
+        return "Twists above 180° are the same helices as those below it."
+    return (t0, min(t1, 180.0)), (r0, r1)
+
+
 # the pose of the image; the mask radius can be clamped by its slider
 _CONTROL_KEYS = ("angle", "dx", "dy")
 
@@ -2472,7 +2503,7 @@ def hill_tab_server(input, output, session):
     _symmetry_steps = {"done": 0, "total": 0}
 
     @reactive.extended_task
-    async def _symmetry_search(images, apix, radius, cutoff_res):
+    async def _symmetry_search(images, apix, radius, cutoff_res, twists, rises):
         import asyncio
 
         from ..lib import layerline_index
@@ -2495,6 +2526,8 @@ def hill_tab_server(input, output, session):
             apix,
             radius,
             cutoff_res,
+            twists=twists,
+            rises=rises,
             top=40,  # the table shows 8, and the alternatives of the best
             progress=progress,
         )
@@ -2535,6 +2568,16 @@ def hill_tab_server(input, output, session):
         if not valid:
             symmetry_message.set("Select one or more images first.")
             return
+        ranges = _search_ranges(
+            input.hill_search_twist_min(),
+            input.hill_search_twist_max(),
+            input.hill_search_rise_min(),
+            input.hill_search_rise_max(),
+        )
+        if isinstance(ranges, str):
+            symmetry_message.set(ranges)
+            return
+        twists, rises = ranges
         from helicon.lib.system import has_real_threads
 
         if not has_real_threads():
@@ -2572,7 +2615,8 @@ def hill_tab_server(input, output, session):
         symmetry_candidates.set([])
         searching = (
             f"Searching {len(images)} image{'s' if len(images) > 1 else ''} "
-            f"(radius {radius:.0f} Å, resolution limit {cutoff:.1f} Å) ..."
+            f"(radius {radius:.0f} Å, resolution limit {cutoff:.1f} Å, "
+            f"twist {twists[0]:g}-{twists[1]:g}°, rise {rises[0]:g}-{rises[1]:g} Å) ..."
         )
         symmetry_message.set(searching)
         if not has_real_threads():
@@ -2580,7 +2624,7 @@ def hill_tab_server(input, output, session):
             helicon.shiny.push_output_ui(
                 "hill_symmetry_message", _symmetry_message_ui(searching)
             )
-        _symmetry_search(images, apix, radius, cutoff)
+        _symmetry_search(images, apix, radius, cutoff, twists, rises)
 
     @reactive.effect
     def _symmetry_search_finished():

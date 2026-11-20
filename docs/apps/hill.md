@@ -119,7 +119,11 @@ With two or more images selected, two buttons appear below the galleries:
 
 **Suggest csym, twist and rise** searches the layer lines of the selected images (or of the stitched image)
 for the helical symmetries that explain them. It tries the cyclic symmetries C1 to C6 and C8, twists of 2° to
-60° and rises of 3 Å to 40 Å. In plain words, it:
+180° and rises of 3 Å to 40 Å. Set these ranges in *Parameters*, *Helical symmetry* (*Search twist from*, *to*,
+*Search rise from*, *to*). Each csym is searched only up to its own largest twist, 180°/csym (180° for C1, 90°
+for C2, 60° for C3): with Cn symmetry the twists t and t + 360°/n give the same helix, and a power spectrum
+cannot tell t from −t, so a larger twist is a helix already tried. The table gives each twist in that range
+(C8 at 1.5°, not at 43.5°). In plain words, it:
 
 - looks for the heights of the layer lines first. The rise and the product csym × twist fix them, so several
   symmetries can put their lines at the same heights (C4 at 45°, C6 at 30° and C8 at 22.5°, for example);
@@ -130,7 +134,10 @@ for the helical symmetries that explain them. It tries the cyclic symmetries C1 
   it starts away from the meridian. This depends on the *Tube/filament diameter (Å)*.
 
 The scores of several images of one helix add up, so several class averages of one helix do better than one.
-The search also uses *Resolution limit X (Å)* (*Parameters*, *Fourier transform*). It needs 2D images (not
+A longer image helps too, most of all for large twists: on a projection of F-actin (twist 166.7°), the right
+answer was missed in a 276 Å long box and ranked first in boxes two and four times as long.
+The search also uses *Resolution limit X (Å)* (*Parameters*, *Fourier transform*); a limit finer than the
+resolution of the images makes it score noise. It needs 2D images (not
 power spectra or maps), all of one size. A progress bar shows the work.
 
 The result is a table, best first, with the *Rank*, *Csym*, *Twist (°)*, *Rise (Å)*, *Pitch (Å)*, *Group*

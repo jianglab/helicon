@@ -812,6 +812,43 @@ def _stacked_rings(csym, twist, tolerance):
     return min(turn, 360.0 - turn) <= tolerance
 
 
+def twist_limit(csym: int) -> float:
+    """The largest twist that is a helix of its own with this csym, degrees.
+
+    With ``csym``-fold symmetry the twists ``t`` and ``t + 360 / csym`` place the
+    subunits alike, and a power spectrum cannot tell ``t`` from ``-t``: the
+    distinct twists run from 0 to ``180 / csym`` (180 for C1, 60 for C3).
+
+    Parameters
+    ----------
+    csym : int
+
+    Returns
+    -------
+    float
+    """
+    return 180.0 / int(csym)
+
+
+def folded_twist(csym: int, twist: float) -> float:
+    """The twist of the same helix between 0 and :func:`twist_limit`, degrees.
+
+    Parameters
+    ----------
+    csym : int
+    twist : float
+        Degrees, of either hand.
+
+    Returns
+    -------
+    float
+        C8 at 43.5 degrees is C8 at 1.5 (43.5 - 45, of the other hand).
+    """
+    period = 360.0 / int(csym)
+    t = float(twist) % period
+    return min(t, period - t)
+
+
 def _j_max_for(csym: int, radius: float, x_max: float) -> int:
     from helicon.lib import layerlines
 
@@ -1148,7 +1185,8 @@ def _run_first_pass(
     csyms : list of int
         The symmetries to try.
     twists, rises : numpy.ndarray
-        Degrees and A.
+        Degrees and A. A symmetry tries only the twists up to its
+        :func:`twist_limit`: the others are the same helices again.
     radius : float
         A.
     workers : int or None
@@ -1166,6 +1204,12 @@ def _run_first_pass(
     """
     import logging
 
+    twists = np.asarray(twists, dtype=np.float64)
+    twists_of = {c: twists[twists <= twist_limit(c) + 1e-9] for c in csyms}
+    csyms = [c for c in csyms if len(twists_of[c])]
+    n_pairs = sum(len(twists_of[c]) for c in csyms)
+    if not csyms:
+        return []
     estimate = None
     if workers is None:
         import time
@@ -1179,24 +1223,26 @@ def _run_first_pass(
         _first_pass(spectra, csyms[0], twists[:1], rises[:1], radius)
         # a few (csym, twist) pairs spread over both: the cost of a candidate
         # grows with its number of lines, which falls with csym and with twist
-        pairs = [
-            (csyms[k % len(csyms)], twists[(k * len(twists)) // 7]) for k in range(7)
-        ]
+        pairs = []
+        for k in range(7):
+            csym = csyms[k % len(csyms)]
+            own = twists_of[csym]
+            pairs.append((csym, own[(k * len(own)) // 7]))
         start = time.perf_counter()
         for csym, twist in pairs:
             _first_pass(spectra, csym, [twist], rises, radius)
-        estimate = (time.perf_counter() - start) / len(pairs) * len(twists) * len(csyms)
+        estimate = (time.perf_counter() - start) / len(pairs) * n_pairs
         workers = min(
             int(helicon.available_cpu(mem_gb_per_cpu=0.5)),
             max(1, int(estimate / SECONDS_PER_WORKER)),
         )
     # many small shares, the costly ones (low csym, many lines) first, so that the
     # pool balances itself: a slow share started last would hold up the end
-    per_share = max(1, (len(twists) * len(csyms)) // (8 * max(workers, 1)))
+    per_share = max(1, n_pairs // (8 * max(workers, 1)))
     tasks = [
-        (csym, twists[k : k + per_share])
+        (csym, twists_of[csym][k : k + per_share])
         for csym in sorted(csyms)
-        for k in range(0, len(twists), per_share)
+        for k in range(0, len(twists_of[csym]), per_share)
     ]
     workers = max(1, min(workers, len(tasks)))
     from helicon.lib.system import has_real_threads
@@ -1206,7 +1252,7 @@ def _run_first_pass(
         workers = 1
     logging.getLogger(__name__).info(
         "layer-line search: %d candidates in %d shares, %d process%s%s",
-        len(csyms) * len(twists) * len(rises),
+        n_pairs * len(rises),
         len(tasks),
         workers,
         "" if workers == 1 else "es",
@@ -1244,7 +1290,8 @@ def _distinct_lattices(places, step_twist, step_rise, limit=None):
     """The places of the first pass that put their lines at different heights.
 
     Two places put their lines at the same heights when they have the same rise
-    and the same ``csym * twist``, within two steps of the search.
+    and the same ``csym * twist`` (modulo 360 degrees, of either hand), within two
+    steps of the search.
 
     Parameters
     ----------
@@ -1260,12 +1307,20 @@ def _distinct_lattices(places, step_twist, step_rise, limit=None):
     list of tuple
         The first place of each set of lines, in the order given.
     """
+
+    def turn_apart(a, b):
+        # degrees between two csym * twist, as layer lines see them
+        return min(
+            min(d % 360.0, 360.0 - d % 360.0) for d in (a - b, a + b)  # either hand
+        )
+
     kept = []
     for place in places:
         csym, twist, rise = place[2:5]
         if any(
             abs(rise - p[4]) <= 2.0 * step_rise
-            and abs(csym * twist - p[2] * p[3]) <= 2.0 * max(csym, p[2]) * step_twist
+            and turn_apart(csym * twist, p[2] * p[3])
+            <= 2.0 * max(csym, p[2]) * step_twist
             for p in kept
         ):
             continue
@@ -1281,7 +1336,7 @@ def index_images(
     radius,
     cutoff_res,
     csyms=(1, 2, 3, 4, 5, 6, 8),
-    twists=(2.0, 60.0),
+    twists=(2.0, 180.0),
     rises=(3.0, 40.0),
     step_twist=1.0,
     step_rise=0.5,
@@ -1313,6 +1368,12 @@ def index_images(
         The symmetries tried.
     twists, rises : tuple of float, optional
         Ranges of the twist (degrees, positive) and the rise (A) of the first pass.
+        Each csym tries the twists up to its :func:`twist_limit` (180 degrees for
+        C1, 90 for C2, 22.5 for C8): beyond it are the same helices again. The
+        other csyms that put their lines at the same heights are listed with their
+        twist folded into that range (:func:`folded_twist`), up to the end of
+        ``twists`` and, as before, also below its start (the small twists of
+        amyloids). Defaults to 2 to 180 degrees and 3 to 40 A.
     step_twist, step_rise : float, optional
         Steps of the first pass.
     top : int, optional
@@ -1440,8 +1501,9 @@ def index_images(
         def members_by(how, radii_used):
             found = []
             for other in csyms:
-                t = twist * csym / other
-                if not 0 < t <= 90.0:
+                # the same lines with another csym; its twist as that csym's own
+                t = folded_twist(other, twist * csym / other)
+                if not 0.0 < t <= twists[1] + 1e-9:
                     continue
                 score, fit, parity, rad = _score(
                     spectra, other, t, rise, radii_used, model=how

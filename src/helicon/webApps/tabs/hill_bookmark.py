@@ -12,6 +12,11 @@ from .. import bookmark
 # in a bookmark only once edited.
 _DERIVED = bookmark.DERIVED
 
+# the ranges 'Suggest csym, twist and rise' searches by default (degrees, A): the
+# defaults of layerline_index.index_images
+SEARCH_TWISTS = (2.0, 180.0)
+SEARCH_RISES = (3.0, 40.0)
+
 BOOKMARK_DEFAULTS = {
     "input_mode": ("hill_input_mode_params", "2"),
     # served by GitHub, which lets a page on another site fetch it: the browser
@@ -43,6 +48,10 @@ BOOKMARK_DEFAULTS = {
     "fft_top_only": ("hill_fft_top_only", False),
     "use_twist_pitch": ("hill_use_twist_pitch", "Twist"),
     "out_of_plane_tilt": ("hill_out_of_plane_tilt", 0.0),
+    "twist_min": ("hill_search_twist_min", SEARCH_TWISTS[0]),
+    "twist_max": ("hill_search_twist_max", SEARCH_TWISTS[1]),
+    "rise_min": ("hill_search_rise_min", SEARCH_RISES[0]),
+    "rise_max": ("hill_search_rise_max", SEARCH_RISES[1]),
     "input_type": ("hill_input_type", "Image"),
     "angle": ("hill_angle", 0.0, _DERIVED),
     "dx": ("hill_dx", 0.0, _DERIVED),

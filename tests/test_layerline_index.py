@@ -425,6 +425,98 @@ class TestRadialDensity:
         assert li.prepare([_helix()], APIX, CUTOFF, radial=True).density is not None
 
 
+class TestTwistRange:
+    """Each csym has its own distinct twists, 0 to 180 / csym; twists above 90 are found."""
+
+    def test_the_distinct_twists_of_a_csym(self):
+        assert li.twist_limit(1) == 180.0
+        assert li.twist_limit(3) == 60.0
+        assert li.twist_limit(8) == 22.5
+
+    @pytest.mark.parametrize(
+        "csym, twist, folded",
+        [
+            (1, 101.2, 101.2),
+            (1, -101.2, 101.2),  # the other hand
+            (1, 258.8, 101.2),
+            (3, 155.0, 35.0),  # 155 - 120
+            (8, 43.5, 1.5),  # 43.5 - 45, the other hand
+            (2, 90.0, 90.0),
+        ],
+    )
+    def test_a_twist_folds_onto_the_same_helix(self, csym, twist, folded):
+        assert li.folded_twist(csym, twist) == pytest.approx(folded)
+
+    def test_each_csym_tries_only_its_own_twists(self, monkeypatch):
+        tried = {}
+        real = li._first_pass
+
+        def first_pass(spectra, csym, twists, rises, radius, tolerance=0.0):
+            tried.setdefault(csym, []).extend(float(t) for t in twists)
+            return real(spectra, csym, twists, rises, radius, tolerance)
+
+        monkeypatch.setattr(li, "_first_pass", first_pass)
+        spectra = li.prepare([_helix()], APIX, CUTOFF)
+        li._run_first_pass(
+            spectra,
+            [1, 3, 8],
+            np.arange(2.0, 181.0, 2.0),
+            np.arange(15.0, 30.0, 1.0),
+            77.6,
+            workers=1,
+            progress=None,
+            step_twist=2.0,
+        )
+        assert max(tried[1]) == 180.0
+        assert max(tried[3]) == 60.0
+        assert max(tried[8]) == 22.0
+
+    def test_no_candidate_is_beyond_its_csym_or_the_range(self):
+        for top in (180.0, 40.0):
+            found = li.index_images(
+                [_helix(noise=0.5)],
+                APIX,
+                77.6,
+                CUTOFF,
+                csyms=(1, 2, 3, 4, 6, 8),
+                twists=(2.0, top),
+                rises=(15.0, 30.0),
+                step_twist=2.0,
+                step_rise=1.0,
+                top=40,
+                lattices=5,
+                refine=False,
+                workers=1,
+            )
+            assert found
+            for c in found:
+                assert 0 < c.twist <= min(li.twist_limit(c.csym), top) + 1e-9, c
+
+    def test_a_twist_above_90_degrees_is_found(self):
+        img = hill_compute.simulate_helix(
+            130.0, 21.92, 1, 77.6, 8.0, 128, 128, APIX, az0=17.0
+        )
+        found = li.index_images(
+            [img - img.mean()],
+            APIX,
+            77.6,
+            CUTOFF,
+            csyms=(1, 2, 3),
+            twists=(60.0, 180.0),
+            rises=(15.0, 30.0),
+            step_twist=2.0,
+            step_rise=1.0,
+            top=5,
+            lattices=3,
+            refine=False,
+            workers=1,
+        )
+        best = found[0]
+        assert best.csym == 1
+        assert best.twist == pytest.approx(130.0, abs=2.0)
+        assert best.rise == pytest.approx(21.92, abs=1.0)
+
+
 class TestRefinedLattices:
     """Lattices apart in the first pass can refine to the same lines."""
 

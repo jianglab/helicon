@@ -136,6 +136,10 @@ class _Effects:
             hill_ms=["0"],
             hill_use_twist_pitch="Twist",
             hill_helix_revision=0,
+            hill_search_twist_min=2.0,
+            hill_search_twist_max=180.0,
+            hill_search_rise_min=3.0,
+            hill_search_rise_max=40.0,
         )
         values.update(overrides)
         self.input = SimpleNamespace(
@@ -876,6 +880,44 @@ class TestActiveImageGallery:
                 h.input.hill_suggest_symmetry.set(1)
                 await reactive.flush()
                 assert [r["angle"] for r in records] == [33.0, -20.0]
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+    def test_the_symmetry_search_uses_the_search_ranges(self):
+        async def run():
+            h = self._harness()
+            h.input.hill_suggest_symmetry = reactive.Value(None)
+            h.input.hill_search_twist_min.set(90.0)
+            h.input.hill_search_twist_max.set(120.0)
+            h.input.hill_search_rise_min.set(4.0)
+            h.input.hill_search_rise_max.set(6.0)
+            calls = []
+            search = lambda *a, **kw: calls.append(a)  # noqa: E731
+            search.status = lambda: "idle"
+            message = reactive.Value("")
+            h.ns.update(
+                symmetry_message=message,
+                symmetry_candidates=reactive.Value([]),
+                _symmetry_search=search,
+            )
+            h.ns["hill"].images_for_indexing = lambda images, *a: images
+            h.add("_start_symmetry_search")
+            try:
+                await reactive.flush()
+                h.input.hill_suggest_symmetry.set(1)
+                await reactive.flush()
+                assert [c[-2:] for c in calls] == [((90.0, 120.0), (4.0, 6.0))]
+                with reactive.isolate():
+                    assert "twist 90-120°, rise 4-6 Å" in message()
+                # an empty range is refused with a message, and nothing is searched
+                h.input.hill_search_rise_max.set(3.0)
+                h.input.hill_suggest_symmetry.set(2)
+                await reactive.flush()
+                assert len(calls) == 1
+                with reactive.isolate():
+                    assert "start below where it ends" in message()
             finally:
                 h.close()
 
@@ -2117,3 +2159,49 @@ class TestInitialLoadAndServerSync:
                 h.close()
 
         asyncio.run(run())
+
+
+class TestSymmetrySearchRanges:
+    """The twist and rise ranges of 'Suggest csym, twist and rise' are the user's."""
+
+    def test_the_ranges_sit_in_the_symmetry_panel_with_the_search_defaults(self):
+        import inspect
+
+        from _ui import page
+        from helicon.webApps.lib import layerline_index
+        from helicon.webApps.tabs import hill_bookmark
+
+        shown = page(hill_tab.hill_tab_ui)
+        assert shown.same_row("hill_search_twist_min", "hill_search_twist_max")
+        assert shown.same_row("hill_search_rise_min", "hill_search_rise_max")
+        assert shown.comes_before("hill_out_of_plane_tilt", "hill_search_twist_min")
+        values = {
+            name: float(shown.element(f"hill_search_{name}").attrs["value"])
+            for name in ("twist_min", "twist_max", "rise_min", "rise_max")
+        }
+        assert values == dict(
+            twist_min=2.0, twist_max=180.0, rise_min=3.0, rise_max=40.0
+        )
+        # what the page shows is what the search does by itself
+        defaults = inspect.signature(layerline_index.index_images).parameters
+        assert defaults["twists"].default == hill_bookmark.SEARCH_TWISTS
+        assert defaults["rises"].default == hill_bookmark.SEARCH_RISES
+
+    def test_ranges_are_read_as_numbers(self):
+        assert hill_tab._search_ranges(2, 180, 3, 40) == ((2.0, 180.0), (3.0, 40.0))
+        # beyond 180 degrees are the same helices again
+        assert hill_tab._search_ranges(100, 300, 3, 40) == ((100.0, 180.0), (3.0, 40.0))
+
+    @pytest.mark.parametrize(
+        "values, says",
+        [
+            ((None, 180, 3, 40), "Fill in"),
+            ((2, 180, 0, 40), "must be positive"),
+            ((60, 30, 3, 40), "start below where it ends"),
+            ((2, 180, 40, 40), "start below where it ends"),
+            ((200, 300, 3, 40), "above 180°"),
+        ],
+    )
+    def test_unusable_ranges_say_why(self, values, says):
+        result = hill_tab._search_ranges(*values)
+        assert isinstance(result, str) and says in result
