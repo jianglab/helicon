@@ -1240,6 +1240,41 @@ def _run_first_pass(
     return found
 
 
+def _distinct_lattices(places, step_twist, step_rise, limit=None):
+    """The places of the first pass that put their lines at different heights.
+
+    Two places put their lines at the same heights when they have the same rise
+    and the same ``csym * twist``, within two steps of the search.
+
+    Parameters
+    ----------
+    places : sequence of tuple
+        ``(score, contrast, csym, twist, rise)``, the best first.
+    step_twist, step_rise : float
+        The steps of the first pass.
+    limit : int, optional
+        How many to keep; all by default.
+
+    Returns
+    -------
+    list of tuple
+        The first place of each set of lines, in the order given.
+    """
+    kept = []
+    for place in places:
+        csym, twist, rise = place[2:5]
+        if any(
+            abs(rise - p[4]) <= 2.0 * step_rise
+            and abs(csym * twist - p[2] * p[3]) <= 2.0 * max(csym, p[2]) * step_twist
+            for p in kept
+        ):
+            continue
+        kept.append(place)
+        if limit is not None and len(kept) == limit:
+            break
+    return kept
+
+
 def index_images(
     images,
     apix,
@@ -1376,19 +1411,7 @@ def index_images(
         step_twist,
     )
     found.sort(reverse=True)
-    places = []
-    for place in found:
-        score, contrast, csym, twist, rise = place
-        # lines at the same heights: the same rise and csym * twist
-        if any(
-            abs(rise - p[4]) <= 2.0 * step_rise
-            and abs(csym * twist - p[2] * p[3]) <= 2.0 * max(csym, p[2]) * step_twist
-            for p in places
-        ):
-            continue
-        places.append(place)
-        if len(places) == lattices:
-            break
+    places = _distinct_lattices(found, step_twist, step_rise, lattices)
 
     # where the lines are, to a finer grid, by the contrast of the mask
     if refine:
@@ -1403,6 +1426,9 @@ def index_images(
                 if cand[0] > best_place[0]:
                     best_place = cand
             places[k] = best_place
+        # lattices apart before can refine to the same lines: each would list the
+        # same members again
+        places = _distinct_lattices(sorted(places, reverse=True), step_twist, step_rise)
 
     # the second: which symmetry, among those that put the lines there. The fits of
     # different lattices cannot be compared (a finer lattice has more lines), those

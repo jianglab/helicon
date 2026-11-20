@@ -425,6 +425,42 @@ class TestRadialDensity:
         assert li.prepare([_helix()], APIX, CUTOFF, radial=True).density is not None
 
 
+class TestRefinedLattices:
+    """Lattices apart in the first pass can refine to the same lines."""
+
+    def test_a_lattice_that_refines_onto_another_is_listed_once(self, monkeypatch):
+        # two places whose lines differ in the first pass (rise 21 and 23 A,
+        # csym * twist 162 and 192 degrees), both refined to the helix
+        places = [(10.0, 10.0, 6, 27.0, 21.0), (9.0, 9.0, 6, 32.0, 23.0)]
+        refined = (20.0, 20.0, 6, 29.4, 21.92)
+        monkeypatch.setattr(li, "_run_first_pass", lambda *a, **k: list(places))
+        monkeypatch.setattr(li, "_first_pass", lambda *a, **k: [refined])
+        found = li.index_images(
+            [_helix(noise=0.5)],
+            APIX,
+            77.6,
+            CUTOFF,
+            csyms=(3, 6),
+            step_twist=1.0,
+            step_rise=0.5,
+            top=10,
+            refine=True,
+            workers=1,
+        )
+        keys = [(c.csym, round(c.twist, 6), round(c.rise, 6)) for c in found]
+        assert keys, "the refined lattice has no candidate"
+        assert len(keys) == len(set(keys)), keys
+        assert (6, 29.4, 21.92) in keys
+
+    def test_places_with_the_same_lines_are_kept_once(self):
+        places = [(10.0, 10.0, 6, 27.0, 21.0), (9.0, 9.0, 6, 32.0, 23.0)]
+        assert li._distinct_lattices(places, 1.0, 0.5) == places
+        # the same lines within two steps: only the first is kept
+        near = [(10.0, 10.0, 6, 29.0, 21.5), (9.0, 9.0, 3, 58.5, 21.0)]
+        assert li._distinct_lattices(near, 1.0, 0.5) == near[:1]
+        assert li._distinct_lattices(places, 1.0, 0.5, limit=1) == places[:1]
+
+
 class TestMembersOfALattice:
     """C4, C6 and C8 at one csym * twist have the same lines: the wrong ones keep little."""
 
