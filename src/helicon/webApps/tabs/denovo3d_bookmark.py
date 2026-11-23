@@ -25,6 +25,8 @@ BOOKMARK_DEFAULTS = {
     "stitch_extend": ("dn_stitch_extend", True),
     "show_download": ("dn_show_download_buttons", False),
     "match_input_box": ("dn_match_input_box", True),
+    "download_box": ("dn_download_box_size", 0),
+    "download_apix": ("dn_download_apix", 0.0),
     "display_size": ("dn_selected_image_display_size", 128),
     "rec_length": ("dn_reconstruct_length_rise", 3),
     "target_apix2d": ("dn_target_apix2d", 5),

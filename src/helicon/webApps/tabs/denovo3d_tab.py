@@ -206,12 +206,38 @@ def _prepare_download_map(
     input_apix,
     compact_apix,
     cpu,
+    box_size=0,
+    apix=0,
 ):
     """Return the reconstructed map and voxel size for download.
 
     RELION expects an initial reference to use the particle images' cubic box
     and pixel size.  The compact map remains available to avoid the memory and
     download-size cost of padding a long helical reconstruction to a cube.
+
+    Parameters
+    ----------
+    result : tuple
+        One reconstruction result: ``(score, return_data, params)``.
+    match_input_box : bool
+        Return a cubic map (True) or the compact reconstruction (False).
+    input_image_shape : tuple of int
+        Shape of the input image; its larger dimension is the default box.
+    input_apix : float
+        Pixel size of the input images (Å), the default pixel size.
+    compact_apix : float
+        Voxel size of the compact map (Å).
+    cpu : int
+        Number of threads for imposing the helical symmetry.
+    box_size : int, optional
+        Edge of the cubic map (pixels). ``<= 0`` uses the input image box.
+    apix : float, optional
+        Voxel size of the cubic map (Å). ``<= 0`` uses ``input_apix``.
+
+    Returns
+    -------
+    tuple
+        ``(map, voxel_size)``: a float32 array and its voxel size (Å).
     """
     _score, return_data, params = result
     if return_data is None:
@@ -228,7 +254,12 @@ def _prepare_download_map(
         raise ValueError("The reconstructed map is unavailable")
 
     apix3d, twist, rise, csym = params[3], params[5], params[6], params[7]
-    box_size = max(int(v) for v in input_image_shape[-2:])
+    box_size = int(box_size or 0)
+    if box_size <= 0:
+        box_size = max(int(v) for v in input_image_shape[-2:])
+    out_apix = float(apix or 0)
+    if out_apix <= 0:
+        out_apix = float(input_apix)
     rec3d_map = helicon.apply_helical_symmetry(
         data=rec3d[0],
         apix=apix3d,
@@ -237,10 +268,10 @@ def _prepare_download_map(
         csym=csym,
         fraction=1.0,
         new_size=(box_size, box_size, box_size),
-        new_apix=input_apix,
+        new_apix=out_apix,
         cpu=cpu,
     )
-    return np.asarray(rec3d_map, dtype=np.float32), float(input_apix)
+    return np.asarray(rec3d_map, dtype=np.float32), out_apix
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -1793,6 +1824,8 @@ def denovo3d_tab_server(input, output, session):
             input_apix=imgs.apix,
             compact_apix=compact_apix,
             cpu=input.dn_cpu(),
+            box_size=input.dn_download_box_size(),
+            apix=input.dn_download_apix(),
         )
 
     @render.download(

@@ -313,7 +313,9 @@ def denovo3d_tab_ui():
                                 "Match input box and pixel size for downloaded map",
                                 value=True,
                             ),
-                            "Generate a cubic map that can be used directly as a RELION initial reference. Disable to download the smaller, compact map.",
+                            "Generate a cubic map that can be used directly as a RELION"
+                            " initial reference. Its box and pixel size can be changed"
+                            " below. Disable to download the smaller, compact map.",
                         ),
                         ui.input_checkbox(
                             "dn_is_3d", "The input is a 3D map", value=False
@@ -334,6 +336,36 @@ def denovo3d_tab_ui():
                         ),
                         col_widths=6,
                         style="align-items: flex-start;",
+                    ),
+                    ui.panel_conditional(
+                        "input.dn_match_input_box",
+                        ui.layout_columns(
+                            ui.tooltip(
+                                ui.input_numeric(
+                                    "dn_download_box_size",
+                                    "Box size of downloaded map (pixel)",
+                                    min=0,
+                                    value=0,
+                                    step=2,
+                                    update_on="blur",
+                                ),
+                                "The edge of the cubic map. 0 -> the input image box.",
+                            ),
+                            ui.tooltip(
+                                ui.input_numeric(
+                                    "dn_download_apix",
+                                    "Pixel size of downloaded map (A)",
+                                    min=0,
+                                    value=0,
+                                    step=0.1,
+                                    update_on="blur",
+                                ),
+                                "The voxel size of the cubic map. 0 -> the input"
+                                " image pixel size.",
+                            ),
+                            col_widths=6,
+                            style="align-items: flex-end;",
+                        ),
                     ),
                     ui.layout_columns(
                         ui.tooltip(
