@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import time
 from pathlib import Path
 
 import numpy as np
@@ -271,17 +272,94 @@ def _resolution_limits_from_apix(apix: float) -> tuple[float, float]:
     return round(3 * apix, 4), round(2 * apix, 4)
 
 
-def _update_with_apix_from_file(apix: float) -> None:
-    """Apply a loaded file's pixel size to HILL's dependent inputs."""
+def _update_with_apix_from_file(apix: float) -> dict:
+    """Apply a loaded file's pixel size to HILL's dependent inputs.
+
+    Parameters
+    ----------
+    apix : float
+        The pixel size (Å).
+
+    Returns
+    -------
+    dict
+        Input id -> the value given to it; empty for a pixel size that is not
+        one (0, negative, NaN), which changes nothing.
+    """
     apix = float(apix)
     if not np.isfinite(apix) or apix <= 0:
-        return
+        return {}
 
     cutoff_res_x, cutoff_res_y = _resolution_limits_from_apix(apix)
     nyquist_res = cutoff_res_y
     ui.update_numeric("hill_apix", value=round(apix, 4))
     ui.update_numeric("hill_cutoff_res_x", value=cutoff_res_x, min=nyquist_res)
     ui.update_numeric("hill_cutoff_res_y", value=cutoff_res_y, min=nyquist_res)
+    return {
+        "hill_apix": round(apix, 4),
+        "hill_cutoff_res_x": cutoff_res_x,
+        "hill_cutoff_res_y": cutoff_res_y,
+    }
+
+
+# How long new data waits for the browser to report the values the server gave
+# its inputs (seconds). Past it, the data is shown with what the inputs hold.
+_INPUT_WAIT = 5.0
+
+
+def _same_value(a, b) -> bool:
+    """Whether two input values are the same, numbers to the precision of a box.
+
+    Parameters
+    ----------
+    a, b : Any
+        Input values.
+
+    Returns
+    -------
+    bool
+    """
+    numbers = (int, float, np.integer, np.floating)
+    if (
+        isinstance(a, numbers)
+        and isinstance(b, numbers)
+        and not isinstance(a, bool)
+        and not isinstance(b, bool)
+    ):
+        return bool(np.isclose(float(a), float(b), rtol=1e-6, atol=1e-4))
+    return a == b
+
+
+def _inputs_hold(input, pushed: dict, before: dict) -> bool:
+    """Whether the browser has reported the values the server gave its inputs.
+
+    The server changes an input by asking the browser to; until the browser
+    reports the new value back, reading the input gives the old one.
+
+    Parameters
+    ----------
+    input : shiny.session.Inputs
+        The module's inputs.
+    pushed : dict
+        Input id -> the value the server gave it.
+    before : dict
+        Input id -> its value when the server gave it the new one.
+
+    Returns
+    -------
+    bool
+        True once each input holds its new value, or another value the user
+        typed since, or is not on the page (there is nothing to wait for).
+    """
+    for name, value in pushed.items():
+        try:
+            now = getattr(input, name)()
+        except SilentException:
+            continue
+        if _same_value(now, value) or not _same_value(now, before.get(name)):
+            continue
+        return False
+    return True
 
 
 # Default 2D image stack pre-filled in the URL input so the field is not
@@ -520,6 +598,11 @@ def hill_tab_server(input, output, session):
 
     figs = [fig_ps, fig_yp, fig_pd]
     figs_image = [fig_ps, fig_pd]
+
+    # Sent to the browser, never back, as the spectra's own sources are
+    # (hill_compute.create_layerline_image_figure): nothing there edits them.
+    for _source in (data_source_yp, data_source_yp_peaks, data_source_yp_fits):
+        _source.syncable = False
 
     # ── Layer line ellipses (initial) ───────────────────────────
     fig_ellipses = []
@@ -1068,15 +1151,18 @@ def hill_tab_server(input, output, session):
             for f in figs_image:
                 f.x_range.update(start=x_range[0], end=x_range[1])
 
+            # Only the frame's columns: assigning a whole new `data` would send
+            # the server's copy of the image with them, and that copy can be
+            # older than the one the browser shows (a new spectrum and a new
+            # frame are computed in different flushes after a file is loaded).
             for source in (data_source_ps, data_source_pd):
-                source.data = {
-                    **source.data,
-                    "x": [-nx // 2 * dsx],
-                    "y": [-ny // 2 * dsy],
-                    "dw": [nx * dsx],
-                    "dh": [ny * dsy],
-                    "bessel": [bessel],
-                }
+                source.data.update(
+                    x=[-nx // 2 * dsx],
+                    y=[-ny // 2 * dsy],
+                    dw=[nx * dsx],
+                    dh=[ny * dsy],
+                    bessel=[bessel],
+                )
 
         _update_slider_renderers(slider_callbacks, fig_ellipses)
 
@@ -1480,10 +1566,7 @@ def hill_tab_server(input, output, session):
         # Loading an image must not overwrite restored or user-edited helix params.
         try:
             data, apix = image_loader.get_images_from_url(url)
-            input_data.set(data)
-            apix_from_file.set(apix)
-            _update_with_apix_from_file(apix)
-            _update_image_dims_from_input_data()
+            _show_loaded(data, apix)
         except Exception as e:
             logger.error("Failed to load data from URL: %s", e)
             ui.modal_show(
@@ -1508,10 +1591,7 @@ def hill_tab_server(input, output, session):
             with mrcfile.open(fi[0]["datapath"]) as mrc:
                 d = mrc.data
                 apix = float(mrc.voxel_size.x)
-            input_data.set(d)
-            apix_from_file.set(apix)
-            _update_with_apix_from_file(apix)
-            _update_image_dims_from_input_data()
+            _show_loaded(d, apix)
         except Exception as e:
             logger.error("Failed to load data from upload: %s", e)
             ui.modal_show(
@@ -1533,11 +1613,7 @@ def hill_tab_server(input, output, session):
         try:
             emdb = helicon.dataset.EMDB()
             data, apix = emdb(eid)
-            input_data.set(data)
-            apix_from_file.set(apix)
-            _update_with_apix_from_file(apix)
-            ui.update_checkbox("hill_is_3d", value=True)
-            _update_image_dims_from_input_data()
+            _show_loaded(data, apix, hill_is_3d=True)
         except Exception as e:
             logger.error("Failed to load data from EMDB: %s", e)
             ui.modal_show(
@@ -1548,6 +1624,77 @@ def hill_tab_server(input, output, session):
                     footer=None,
                 )
             )
+
+    # New data waits here until the browser reports the pixel size and resolution
+    # limits the server gave it. Until then the inputs still hold the previous
+    # data's, and what is worked out from them would be wrong: the auto-transform
+    # (estimated in Å), the diameter, the first spectrum.
+    _pending_show = reactive.value(None)
+
+    def _show_when_inputs_hold(show, pushed):
+        """Run ``show`` once the browser holds the values the server gave it.
+
+        Parameters
+        ----------
+        show : callable
+            Makes the new data current.
+        pushed : dict
+            Input id -> the value the server has just given it.
+        """
+        before = {}
+        with reactive.isolate():
+            for name in pushed:
+                try:
+                    before[name] = getattr(input, name)()
+                except SilentException:
+                    before[name] = None
+        _pending_show.set(
+            dict(show=show, pushed=pushed, before=before, since=time.monotonic())
+        )
+
+    @reactive.effect
+    def _show_pending():
+        pending = _pending_show()
+        if pending is None:
+            return
+        waited = time.monotonic() - pending["since"]
+        if waited < _INPUT_WAIT and not _inputs_hold(
+            input, pending["pushed"], pending["before"]
+        ):
+            reactive.invalidate_later(_INPUT_WAIT - waited)
+            return
+        with reactive.isolate():
+            _pending_show.set(None)
+            pending["show"]()
+
+    def _show_loaded(data, apix, **checkboxes):
+        """Make a loaded file current, with the pixel size read from it.
+
+        Parameters
+        ----------
+        data : numpy.ndarray
+            The image(s) or map.
+        apix : float
+            Its pixel size (Å).
+        **checkboxes
+            Checkbox input id -> the value the file sets it to.
+        """
+        apix_from_file.set(apix)
+        pushed = _update_with_apix_from_file(apix)
+        if pushed:
+            # The map's own pixel size, for the helical symmetrization: its box
+            # is drawn when that is turned on, and not again for another map.
+            ui.update_numeric("hill_apix_map", value=pushed["hill_apix"])
+            pushed["hill_apix_map"] = pushed["hill_apix"]
+        for name, value in checkboxes.items():
+            ui.update_checkbox(name, value=value)
+            pushed[name] = value
+
+        def show():
+            input_data.set(data)
+            _update_image_dims_from_input_data()
+
+        _show_when_inputs_hold(show, pushed)
 
     def _update_image_dims_from_input_data():
         d = input_data()
@@ -2319,7 +2466,7 @@ def hill_tab_server(input, output, session):
                     ui.input_numeric(
                         "hill_apix",
                         "Pixel size (A/pixel)",
-                        value=apix_from_file(),
+                        value=round(apix_from_file(), 4),
                         min=0.1,
                         max=1000.0,
                         step=0.01,
@@ -2367,7 +2514,7 @@ def hill_tab_server(input, output, session):
                     ui.input_numeric(
                         "hill_apix",
                         "Pixel size (Å)",
-                        value=apix_from_file(),
+                        value=round(apix_from_file(), 4),
                         min=0.1,
                         max=1000.0,
                         step=0.01,
@@ -3209,6 +3356,7 @@ def hill_tab_server(input, output, session):
         req(input_data() is not None)
         req(input.hill_is_3d())
         data_3d = input_data()
+        pushed = {}
         if input.hill_apply_helical_sym():
             m = hill.symmetrize_transform_map(
                 data=data_3d,
@@ -3225,7 +3373,10 @@ def hill_tab_server(input, output, session):
                 axial_rotation=input.hill_az(),
                 tilt=input.hill_tilt(),
             )
-            ui.update_numeric("hill_apix", value=input.hill_apix_ahs())
+            # the map is resampled: the projection has the new pixel size, and
+            # the resolution limits follow it as they do a loaded file's
+            if not _same_value(input.hill_apix_ahs(), input.hill_apix()):
+                pushed = _update_with_apix_from_file(input.hill_apix_ahs())
         else:
             m = helicon.transform_map(
                 data_3d, rot=input.hill_az(), tilt=input.hill_tilt()
@@ -3238,17 +3389,21 @@ def hill_tab_server(input, output, session):
                 scale=sigma * input.hill_gauss_noise_std(), size=proj.shape
             )
         proj = np.transpose(proj, (0, 2, 1))
-        nz_curr_img.set(proj.shape[0])
-        ny_curr_img.set(proj.shape[1])
-        nx_curr_img.set(proj.shape[2])
-        ui.update_numeric("hill_pnx", min=min(128, proj.shape[2]))
-        ui.update_numeric("hill_pny", min=min(512, proj.shape[1]))
-        data_all_2d.set(proj)
-        data_all_2d_labels.set(["Projection"])
-        selected_images.set(proj)
-        selected_image_labels.set(["Projection"])
-        data_2d_transformed.set(proj[0])
-        prev_data_from.set("main")
+
+        def show():
+            nz_curr_img.set(proj.shape[0])
+            ny_curr_img.set(proj.shape[1])
+            nx_curr_img.set(proj.shape[2])
+            ui.update_numeric("hill_pnx", min=min(128, proj.shape[2]))
+            ui.update_numeric("hill_pny", min=min(512, proj.shape[1]))
+            data_all_2d.set(proj)
+            data_all_2d_labels.set(["Projection"])
+            selected_images.set(proj)
+            selected_image_labels.set(["Projection"])
+            data_2d_transformed.set(proj[0])
+            prev_data_from.set("main")
+
+        _show_when_inputs_hold(show, pushed)
 
     # ── Average power spectra ────────────────────────────────────
     @output

@@ -51,13 +51,19 @@ def test_loaded_pixel_size_updates_resolution_inputs(monkeypatch):
         lambda input_id, **kwargs: updates.append((input_id, kwargs)),
     )
 
-    hill_tab._update_with_apix_from_file(1.25)
+    pushed = hill_tab._update_with_apix_from_file(1.25)
 
     assert updates == [
         ("hill_apix", {"value": 1.25}),
         ("hill_cutoff_res_x", {"value": 3.75, "min": 2.5}),
         ("hill_cutoff_res_y", {"value": 2.5, "min": 2.5}),
     ]
+    # what was given, for the load to wait until the browser reports it back
+    assert pushed == {
+        "hill_apix": 1.25,
+        "hill_cutoff_res_x": 3.75,
+        "hill_cutoff_res_y": 2.5,
+    }
 
 
 def test_invalid_pixel_size_does_not_update_inputs(monkeypatch):
@@ -68,9 +74,192 @@ def test_invalid_pixel_size_does_not_update_inputs(monkeypatch):
         lambda input_id, **kwargs: updates.append((input_id, kwargs)),
     )
 
-    hill_tab._update_with_apix_from_file(0)
+    assert hill_tab._update_with_apix_from_file(0) == {}
 
     assert updates == []
+
+
+class TestInputsHold:
+    """Whether the browser has reported what the server gave its inputs."""
+
+    def _inputs(self, **values):
+        def absent():
+            from shiny.types import SilentException
+
+            raise SilentException()
+
+        inputs = SimpleNamespace(**{k: reactive.Value(v) for k, v in values.items()})
+        inputs.hill_apix_map = absent  # a box not drawn
+        return inputs
+
+    def _hold(self, inputs, pushed, before):
+        with reactive.isolate():
+            return hill_tab._inputs_hold(inputs, pushed, before)
+
+    def test_not_while_an_input_still_holds_its_old_value(self):
+        inputs = self._inputs(hill_apix=1.0, hill_cutoff_res_y=10.0)
+        pushed = {"hill_apix": 2.0, "hill_cutoff_res_y": 4.0}
+        before = {"hill_apix": 1.0, "hill_cutoff_res_y": 10.0}
+        assert not self._hold(inputs, pushed, before)
+        inputs.hill_apix.set(2.0)
+        assert not self._hold(inputs, pushed, before)
+        inputs.hill_cutoff_res_y.set(4.0)
+        assert self._hold(inputs, pushed, before)
+
+    def test_as_precise_as_the_box(self):
+        # a pixel size read as float32 and drawn unrounded
+        inputs = self._inputs(hill_apix=1.0599999427795410)
+        assert self._hold(inputs, {"hill_apix": 1.06}, {"hill_apix": 2.0})
+
+    def test_a_value_the_user_typed_since_is_an_answer(self):
+        inputs = self._inputs(hill_cutoff_res_y=7.0)
+        assert self._hold(
+            inputs, {"hill_cutoff_res_y": 4.0}, {"hill_cutoff_res_y": 10.0}
+        )
+
+    def test_nothing_to_wait_for_from_a_box_not_on_the_page(self):
+        inputs = self._inputs()
+        assert self._hold(inputs, {"hill_apix_map": 2.0}, {"hill_apix_map": None})
+
+    def test_checkboxes(self):
+        inputs = self._inputs(hill_is_3d=False)
+        assert not self._hold(inputs, {"hill_is_3d": True}, {"hill_is_3d": False})
+        inputs.hill_is_3d.set(True)
+        assert self._hold(inputs, {"hill_is_3d": True}, {"hill_is_3d": False})
+
+
+class TestNewDataWaitsForItsPixelSize:
+    """A file is shown once the browser holds its pixel size and resolution
+    limits: shown before, it was transformed and its first spectrum computed with
+    the previous file's (the shift and mask in Å, at the wrong scale, stayed)."""
+
+    def _harness(self, **overrides):
+        h = _Effects("Image", hill_cutoff_res_y=10.0, **overrides)
+        h.ns["_pending_show"] = reactive.Value(None)
+        h.add("_show_when_inputs_hold", "_show_pending")
+        self.shown = []
+        return h
+
+    def _load(self, h, pushed):
+        with reactive.isolate():  # as from the effect that read the file
+            h.ns["_show_when_inputs_hold"](lambda: self.shown.append(1), pushed)
+
+    def test_shown_once_the_browser_reports_the_new_values(self):
+        async def run():
+            h = self._harness()
+            try:
+                await reactive.flush()
+                self._load(h, {"hill_apix": 2.0, "hill_cutoff_res_y": 4.0})
+                await reactive.flush()
+                assert self.shown == []
+                h.input.hill_apix.set(2.0)
+                await reactive.flush()
+                assert self.shown == []  # the limit is still the one typed
+                h.input.hill_cutoff_res_y.set(4.0)
+                await reactive.flush()
+                assert self.shown == [1]
+                h.input.hill_apix.set(3.0)  # later edits are not a new load
+                await reactive.flush()
+                assert self.shown == [1]
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+    def test_at_once_when_the_inputs_already_hold_them(self):
+        async def run():
+            h = self._harness()
+            try:
+                await reactive.flush()
+                self._load(h, {"hill_apix": 1.0, "hill_cutoff_res_y": 10.0})
+                await reactive.flush()
+                assert self.shown == [1]
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+    def test_a_newer_load_replaces_one_still_waiting(self):
+        async def run():
+            h = self._harness()
+            try:
+                await reactive.flush()
+                with reactive.isolate():
+                    show = h.ns["_show_when_inputs_hold"]
+                    show(lambda: self.shown.append("first"), {"hill_apix": 2.0})
+                    show(lambda: self.shown.append("second"), {"hill_apix": 3.0})
+                h.input.hill_apix.set(3.0)
+                await reactive.flush()
+                assert self.shown == ["second"]
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+    def test_not_forever_when_the_browser_does_not_answer(self):
+        async def run():
+            h = self._harness()
+            h.ns["_INPUT_WAIT"] = 0.0
+            try:
+                await reactive.flush()
+                self._load(h, {"hill_apix": 2.0})
+                await reactive.flush()
+                assert self.shown == [1]
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+
+def test_a_symmetrized_projection_brings_its_pixel_size_and_limits(monkeypatch):
+    """The map is resampled to the new pixel size: the limits follow it as they
+    do a loaded file's, and the projection waits for the browser to hold them."""
+
+    async def run():
+        h = _Effects(
+            "Image",
+            hill_is_3d=True,
+            hill_apply_helical_sym=True,
+            hill_apix_map=1.0,
+            hill_apix_ahs=2.0,
+            hill_twist_ahs=30.0,
+            hill_rise_ahs=20.0,
+            hill_csym_ahs=1,
+            hill_length_ahs=8,
+            hill_width_ahs=8,
+            hill_az=0.0,
+            hill_tilt=0.0,
+            hill_gauss_noise_std=0.0,
+            hill_generate_2d_projection=0,
+        )
+        h.ns["hill"].symmetrize_transform_map = lambda **kw: np.ones((8, 8, 8))
+        h.ns.update(
+            _pending_show=reactive.Value(None),
+            input_data=reactive.Value(np.ones((8, 8, 8))),
+            nz_curr_img=reactive.Value(1),
+        )
+        monkeypatch.setattr(
+            hill_tab.ui,
+            "update_numeric",
+            lambda name, **kw: h.updates.append(((name,), kw)),
+        )
+        h.add("_show_when_inputs_hold", "_show_pending", "_generate_2d_projection")
+        try:
+            await reactive.flush()
+            given = {a[0]: kw.get("value") for a, kw in h.updates if "value" in kw}
+            assert given["hill_apix"] == 2.0
+            assert given["hill_cutoff_res_x"] == 6.0
+            assert given["hill_cutoff_res_y"] == 4.0
+            assert h.get("data_2d_transformed") is None  # waiting for the browser
+            h.input.hill_apix.set(2.0)
+            h.input.hill_cutoff_res_x.set(6.0)
+            h.input.hill_cutoff_res_y.set(4.0)
+            await reactive.flush()
+            assert h.get("data_2d_transformed").shape == (8, 8)
+        finally:
+            h.close()
+
+    asyncio.run(run())
 
 
 def _controls(prefix="other-hill"):
@@ -1089,6 +1278,35 @@ class TestLayerlineRedrawIsOnlyAsBigAsTheChange:
 
         asyncio.run(run())
 
+    def test_a_new_frame_does_not_send_the_image_again(self):
+        """The server's copy of the spectrum can be older than the browser's
+        (a file's first spectrum and its frame are computed apart): sent with
+        the frame, it replaced the newer one on screen."""
+
+        async def run():
+            from bokeh.document import Document
+
+            h = self._harness()
+            try:
+                await reactive.flush()
+                events = []
+                for name in ("data_source_ps", "data_source_pd"):
+                    doc = Document()
+                    doc.add_root(h.ns[name])
+                    doc.on_change(events.append)
+                image = h.ns["data_source_ps"].data["image"][0]
+                h.input.hill_cutoff_res_y.set(10.0)
+                await reactive.flush()
+                assert events
+                for event in events:
+                    assert event.cols is not None, "the whole source was sent"
+                    assert "image" not in event.cols
+                assert h.ns["data_source_ps"].data["image"][0] is image
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
     @pytest.mark.parametrize(
         "name,value",
         [
@@ -1144,6 +1362,9 @@ def test_the_figures_of_the_layer_lines_hold_only_fast_to_send_arrays():
     )
     for name in ("image", "phase", "bessel"):
         assert_binary_encodable(*source.data[name])
+    # sent to the browser and never back: the browser returns a change as the
+    # whole source, a copy that could put an older spectrum back on the server
+    assert source.syncable is False
 
 
 class TestFigureUpdatesSendOnlyWhatChanged:

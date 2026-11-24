@@ -1206,6 +1206,10 @@ def create_layerline_image_figure(
             bessel=[bessel],
         )
     )
+    # Sent to the browser, never back: nothing there edits it, and the browser
+    # returns each change as the whole source (about 5 MB for a spectrum), a copy
+    # that can reach the server after a newer image and put the older one back.
+    source_data.syncable = False
     if phase is not None:
         source_data.add(
             data=[np.fmod(np.rad2deg(phase) + 360, 360).astype(np.float32)],
