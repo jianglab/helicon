@@ -187,3 +187,22 @@ class TestSymmetrizeTransformMap(object):
                 rise_angstrom=5,
                 csym=1,
             )
+
+
+class TestCombineImagesForDisplay(object):
+    """The stitched preview of the selected images (denovo3D's input)."""
+
+    def test_mixed_heights_with_a_large_right_shift(self):
+        # The canvas is as tall as the tallest image and reaches the right edge
+        # of the shifted one; it was the first image's height and the images'
+        # summed width, which cut the taller and the shifted image off.
+        first = np.ones((160, 160), dtype=np.float32)
+        second = np.full((320, 160), 2, dtype=np.float32)
+
+        preview = utils._combine_images_for_display([first, second], [0, 200])
+
+        assert preview.shape == (320, 520)
+        np.testing.assert_allclose(preview[:160, :160], 1)
+        np.testing.assert_allclose(preview[:320, 360:520], 2)
+        # the gap the shift leaves between them holds nothing
+        np.testing.assert_allclose(preview[:, 160:360], 0)
