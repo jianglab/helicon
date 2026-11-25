@@ -89,6 +89,7 @@ def _apply_helical_symmetry_jit(
     fraction=1.0,
     new_size=None,
     new_apix=None,
+    z_offset=0.0,
 ):
     if new_apix is None:
         new_apix = apix
@@ -115,6 +116,13 @@ def _apply_helical_symmetry_jit(
     nz, ny, nx = nz1, ny1, nx1
 
     hsym_max = max(1, int(nz * new_apix / rise_angstrom))
+    if z_offset != 0.0:
+        # a box away from the middle of the map takes its copies from further away
+        hsym_max = max(
+            hsym_max,
+            int((nz * new_apix / 2 + abs(z_offset) + nz0 * apix / 2) / rise_angstrom)
+            + 1,
+        )
     hsyms = range(-hsym_max, hsym_max + 1)
     csyms = range(csym)
 
@@ -149,7 +157,9 @@ def _apply_helical_symmetry_jit(
 
     for hi in hsyms:
         for k in prange(nz):
-            k2 = ((k - nz // 2) * new_apix + hi * rise_angstrom) / apix + nz0 // 2
+            k2 = (
+                (k - nz // 2) * new_apix + z_offset + hi * rise_angstrom
+            ) / apix + nz0 // 2
             if k2 < z0 or k2 >= z1:
                 continue
             k2_floor, k2_ceil = int(np.floor(k2)), int(np.ceil(k2))
@@ -214,6 +224,7 @@ def _apply_helical_symmetry_np(
     fraction=1.0,
     new_size=None,
     new_apix=None,
+    z_offset=0.0,
 ):
     """Vectorised equivalent of :func:`_apply_helical_symmetry_jit`.
 
@@ -238,6 +249,13 @@ def _apply_helical_symmetry_np(
     nz, ny, nx = nz1, ny1, nx1
 
     hsym_max = max(1, int(nz * new_apix / rise_angstrom))
+    if z_offset != 0.0:
+        # a box away from the middle of the map takes its copies from further away
+        hsym_max = max(
+            hsym_max,
+            int((nz * new_apix / 2 + abs(z_offset) + nz0 * apix / 2) / rise_angstrom)
+            + 1,
+        )
     hsyms = range(-hsym_max, hsym_max + 1)
     csyms = range(csym)
 
@@ -267,25 +285,33 @@ def _apply_helical_symmetry_np(
     scale_xy = new_apix / apix
 
     if rise_angstrom != 0:
+        z_lo = (0 - nz // 2) * new_apix + z_offset
+        z_hi = (nz - 1 - nz // 2) * new_apix + z_offset
         hi_bounds = (
-            ((z0 - nz0 // 2) * apix - (0 - nz // 2) * new_apix) / rise_angstrom,
-            ((z0 - nz0 // 2) * apix - (nz - 1 - nz // 2) * new_apix) / rise_angstrom,
-            ((z1 - nz0 // 2) * apix - (0 - nz // 2) * new_apix) / rise_angstrom,
-            ((z1 - nz0 // 2) * apix - (nz - 1 - nz // 2) * new_apix) / rise_angstrom,
+            ((z0 - nz0 // 2) * apix - z_lo) / rise_angstrom,
+            ((z0 - nz0 // 2) * apix - z_hi) / rise_angstrom,
+            ((z1 - nz0 // 2) * apix - z_lo) / rise_angstrom,
+            ((z1 - nz0 // 2) * apix - z_hi) / rise_angstrom,
         )
         hi_lo = max(-hsym_max, int(np.floor(min(hi_bounds))) - 1)
         hi_hi = min(hsym_max, int(np.ceil(max(hi_bounds))) + 1)
         hsyms = range(hi_lo, hi_hi + 1)
 
     for hi in hsyms:
-        k_a = ((z0 - nz0 // 2) * apix - hi * rise_angstrom) / new_apix + nz // 2
-        k_b = ((z1 - nz0 // 2) * apix - hi * rise_angstrom) / new_apix + nz // 2
+        k_a = (
+            (z0 - nz0 // 2) * apix - hi * rise_angstrom - z_offset
+        ) / new_apix + nz // 2
+        k_b = (
+            (z1 - nz0 // 2) * apix - hi * rise_angstrom - z_offset
+        ) / new_apix + nz // 2
         k_min = max(0, int(np.floor(min(k_a, k_b))) - 1)
         k_max = min(nz, int(np.ceil(max(k_a, k_b))) + 2)
         if k_min >= k_max:
             continue
         k_sub = np.arange(k_min, k_max, dtype=np.intp)
-        k2_sub = ((k_sub - nz // 2) * new_apix + hi * rise_angstrom) / apix + nz0 // 2
+        k2_sub = (
+            (k_sub - nz // 2) * new_apix + z_offset + hi * rise_angstrom
+        ) / apix + nz0 // 2
         k_valid = (k2_sub >= z0) & (k2_sub < z1)
         if not k_valid.any():
             continue
@@ -352,7 +378,38 @@ def apply_helical_symmetry(
     new_size=None,
     new_apix=None,
     cpu=1,
+    z_offset=0.0,
 ):
+    """Impose helical symmetry on a map, resampled to a new box and pixel size.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        The map, (nz, ny, nx), with the helical axis along z.
+    apix : float
+        Pixel size of ``data`` in Å.
+    twist_degree, rise_angstrom : float
+        The helical twist (°) and rise (Å).
+    csym : int, optional
+        Cyclic symmetry around the helical axis.
+    fraction : float, optional
+        The central fraction of the map along z the copies are taken from.
+    new_size : tuple of int, optional
+        The output box (nz, ny, nx); by default that of ``data``.
+    new_apix : float, optional
+        The output pixel size in Å; by default ``apix``.
+    cpu : int, optional
+        Threads for the compiled kernel.
+    z_offset : float, optional
+        Height (Å) along the helical axis of the centre of the output box: the
+        output is the part of the infinite symmetrized helix centred there, so a
+        long helix can be made piece by piece. 0 centres it on the map.
+
+    Returns
+    -------
+    np.ndarray
+        The symmetrized map, float32, of shape ``new_size``.
+    """
     # resolve the defaults here: numba cannot compare None with a shape tuple
     if new_size is None:
         new_size = data.shape
@@ -369,6 +426,7 @@ def apply_helical_symmetry(
             fraction,
             new_size,
             new_apix,
+            float(z_offset),
         )
     set_num_threads(cpu)
     return _apply_helical_symmetry_jit(
@@ -380,6 +438,7 @@ def apply_helical_symmetry(
         fraction,
         new_size,
         new_apix,
+        float(z_offset),
     )
 
 

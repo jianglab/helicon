@@ -1526,6 +1526,17 @@ def main(args: argparse.Namespace) -> None:
         if mode == "hi3d":
             _launch_hi3d(path, new_window=new_window)
             return
+        if mode == "pitchProjection":
+            from helicon.lib.gui.pitch_projection_panel import (
+                _launch_pitch_projection,
+            )
+
+            def _show_projection(result_path):
+                _show_napari_viewer()
+                _open_file(_napari.active(), result_path, mode="slice")
+
+            _launch_pitch_projection(path, parent=widget, open_result=_show_projection)
+            return
         if mode == "trueFSC":
             _launch_truefsc(path, parent=widget)
             return

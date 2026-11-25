@@ -223,6 +223,7 @@ _ACTION_STYLE = {
     "helicalPitch": ("fa5s.ruler-horizontal", "app"),
     "hill": ("fa5s.wave-square", "app"),
     "hi3d": ("fa5s.circle-notch", "app"),
+    "pitchProjection": ("fa5s.stream", "app"),
     "proc3d": ("fa5s.sliders-h", "app"),
     "trueFSC": ("fa5s.chart-line", "app"),
     "images2star": ("fa5s.exchange-alt", "app"),
@@ -280,6 +281,7 @@ class FolderBrowserWidget(QMainWindow):
         ("_btn_helicalpitch", "helicalPitch"),
         ("_btn_hill", "hill"),
         ("_btn_hi3d", "hi3d"),
+        ("_btn_pitchprojection", "pitchProjection"),
         ("_btn_truefsc", "trueFSC"),
         ("_btn_images2star", "images2star"),
         ("_btn_beamshift", "epuBeamShift"),
@@ -715,6 +717,11 @@ class FolderBrowserWidget(QMainWindow):
         self._btn_hi3d.setToolTip(
             "Open this file in the HI3D web app for helical indexing via cylindrical projection"
         )
+        self._btn_pitchprojection = QPushButton("Pitch Projection")
+        self._btn_pitchprojection.setToolTip(
+            "Project the map, symmetrized with the twist, rise and point group of "
+            "the job, along a whole helical pitch"
+        )
         self._btn_truefsc = QPushButton("TrueFSC")
         self._btn_truefsc.setToolTip("Compute True FSC curve from the two half-maps")
         self._btn_images2star = QPushButton("Images2Star")
@@ -1083,7 +1090,7 @@ class FolderBrowserWidget(QMainWindow):
                 if _is_class3d_or_refine3d and _folder_is_helical(
                     str(Path(path).parent)
                 ):
-                    modes.append("hi3d")
+                    modes.extend(["hi3d", "pitchProjection"])
                 else:
                     from helicon.lib import cryosparc_project
 
