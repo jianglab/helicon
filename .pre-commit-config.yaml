@@ -6,6 +6,13 @@ repos:
         language_version: python3
   - repo: local
     hooks:
+      - id: ruff
+        name: ruff check
+        entry: python -m ruff check src tests tools
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-commit]
       # What identifies private data, by its shape: no set-up (tools/check_private_names.py)
       - id: private-names
         name: what identifies private data

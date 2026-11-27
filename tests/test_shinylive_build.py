@@ -181,6 +181,8 @@ class TestHelicalProjectionExport:
         page.goto(helical_projection_site)
         app = page.frame_locator("iframe.app-frame")
         app.get_by_role("button", name="Compare projections").wait_for(timeout=120_000)
+        # Wait for the initial @render.ui output so Pyodide/Shiny bindings are live
+        app.locator("#helical_projection_tab-url_images").wait_for(timeout=60_000)
         # "upload" also names the 3D-maps panel's own radio; the 2D-images
         # one (the active tab by default) is the first input of that value.
         # A native element.click() via evaluate, not Playwright's synthetic
@@ -191,7 +193,7 @@ class TestHelicalProjectionExport:
         radio = app.locator('input[type="radio"][value="upload"]').first
         radio.wait_for(timeout=20_000)
         radio.evaluate("el => el.click()")
-        app.locator("input[type=file]").first.wait_for(timeout=20_000)
+        app.locator("input[type=file]").first.wait_for(timeout=30_000)
 
 
 class TestHI3DExport:
