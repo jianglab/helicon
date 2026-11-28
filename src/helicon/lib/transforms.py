@@ -44,6 +44,7 @@ __all__ = [
     "crop_center_z",
     "fft_crop",
     "fft_rescale",
+    "fft_rescale_batch",
     "flip_hand",
     "get_clip",
     "get_clip3d",
@@ -928,7 +929,9 @@ def fft_crop(
     return np.fft.irfftn(fft_truncated, s=output_size, axes=axes) * scale
 
 
-def _nonuniform_grid_dft(data: np.ndarray, freqs: list[np.ndarray]) -> np.ndarray:
+def _nonuniform_grid_dft(
+    data: np.ndarray, freqs: list[np.ndarray], batch_axes: int = 0
+) -> np.ndarray:
     """What ``finufft.nufft{2,3}d2`` computes when its query points happen to
     form a separable (tensor-product) grid -- which is all :func:`fft_rescale`
     ever asks for, since its query points are a uniform grid along each axis,
@@ -940,20 +943,21 @@ def _nonuniform_grid_dft(data: np.ndarray, freqs: list[np.ndarray]) -> np.ndarra
     Parameters
     ----------
     data : np.ndarray
-        2D or 3D complex input, as ``fft_rescale`` passes it.
+        2D or 3D complex input (optionally with ``batch_axes`` leading axes).
     freqs : list of np.ndarray
-        One 1D array of angular frequencies per axis of ``data``, in axis
-        order (what ``fft_rescale`` builds as ``Y, X`` or ``Z, Y, X`` before
-        flattening them for finufft).
+        One 1D array of angular frequencies per spatial axis of ``data``, in
+        axis order.
+    batch_axes : int, optional
+        Number of leading batch dimensions in ``data``. Defaults to 0.
 
     Returns
     -------
     np.ndarray
-        Shape ``tuple(len(f) for f in freqs)``, matching what finufft would
-        return reshaped the same way.
+        Shape ``data.shape[:batch_axes] + tuple(len(f) for f in freqs)``.
     """
     out = data.astype(np.complex128)
-    for axis, f in enumerate(freqs):
+    for idx, f in enumerate(freqs):
+        axis = batch_axes + idx
         n = out.shape[axis]
         k = np.arange(n) - n // 2  # finufft's own mode centring
         basis = np.exp(-1j * np.outer(f, k))  # (len(f), n)
@@ -1081,6 +1085,65 @@ def fft_rescale(
         fft *= _half_box_phase((onz, ony, onx))
         # now fft has the same layout and phase origin (i.e. np.fft.ifft2(fft) would obtain original image)
         return fft
+
+
+def fft_rescale_batch(
+    data: np.ndarray,
+    apix: float = 1.0,
+    cutoff_res: tuple[float, ...] | None = None,
+    output_size: tuple[int, ...] | None = None,
+) -> np.ndarray:
+    """Rescale a batch of 2D images in Fourier space using a single NUFFT plan.
+
+    Parameters
+    ----------
+    data : np.ndarray
+        Input 3D stack of 2D images with shape ``(n, ny, nx)``.
+    apix : float, optional
+        Pixel size in Angstroms. Defaults to 1.0.
+    cutoff_res : tuple of float, optional
+        Cutoff resolutions ``(cutoff_res_y, cutoff_res_x)`` in Angstroms.
+    output_size : tuple of int, optional
+        Output image size ``(ony, onx)``. Defaults to ``(ny, nx)``.
+
+    Returns
+    -------
+    np.ndarray
+        Fourier-rescaled stack with shape ``(n, ony, onx)``.
+    """
+    n, ny, nx = data.shape
+    if cutoff_res:
+        cutoff_res_y, cutoff_res_x = cutoff_res
+    else:
+        cutoff_res_y, cutoff_res_x = 2 * apix, 2 * apix
+    if output_size:
+        ony, onx = output_size
+    else:
+        ony, onx = ny, nx
+    if n == 0:
+        return np.empty((0, ony, onx), dtype=np.complex128)
+
+    freq_y = np.fft.fftfreq(ony) * 2 * apix / cutoff_res_y
+    freq_x = np.fft.fftfreq(onx) * 2 * apix / cutoff_res_x
+
+    if _HAS_FINUFFT:
+        Y, X = np.meshgrid(freq_y, freq_x, indexing="ij")
+        Y = (2 * np.pi * Y).flatten(order="C")
+        X = (2 * np.pi * X).flatten(order="C")
+        with _single_omp_thread():
+            from finufft import Plan
+
+            plan = Plan(2, (ny, nx), n_trans=n, eps=1e-6)
+            plan.setpts(Y, X)
+            fft = plan.execute(data.astype(np.complex128))
+        fft = fft.reshape((n, ony, onx))
+    else:
+        fft = _nonuniform_grid_dft(
+            data, [2 * np.pi * freq_y, 2 * np.pi * freq_x], batch_axes=1
+        )
+
+    fft *= _half_box_phase((ony, onx))
+    return fft
 
 
 def flip_hand(data: np.ndarray, axis: str = "x") -> np.ndarray:

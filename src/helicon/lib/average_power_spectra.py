@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 import helicon
 from helicon.lib.transforms import (
     compute_phase_difference_across_meridian,
-    fft_rescale,
+    fft_rescale_batch,
     rotate_shift_image,
 )
 from helicon.lib.filters import generate_tapering_filter
@@ -467,25 +467,18 @@ def _average_one_batch(
             )
             data_in[pi] = d_rotated * tapering_filter
 
-    ps_avg = np.zeros((pad_ny, pad_nx), dtype=np.float64)
-    pd_avg = (
-        np.zeros((pad_ny, pad_nx), dtype=np.float64)
-        if compute_phase_differences
-        else None
+    ffts = fft_rescale_batch(
+        data=data_in,
+        apix=used_apix,
+        cutoff_res=cutoff_res,
+        output_size=(pad_ny, pad_nx),
     )
-
-    for pi in range(n_ptcls):
-        fft2d = fft_rescale(
-            data=data_in[pi],
-            apix=used_apix,
-            cutoff_res=cutoff_res,
-            output_size=(pad_ny, pad_nx),
-        )
-        ps_avg += np.abs(fft2d)
-        if compute_phase_differences:
-            phase = np.angle(fft2d)
-            cos = compute_phase_difference_across_meridian(phase)
-            pd_avg += np.cos(cos)
+    ps_avg = np.sum(np.abs(ffts), axis=0)
+    pd_avg = None
+    if compute_phase_differences:
+        phase = np.angle(ffts)
+        cos = compute_phase_difference_across_meridian(phase)
+        pd_avg = np.sum(np.cos(cos), axis=0)
 
     image_avg = np.sum(data_in, axis=0) if logger.isEnabledFor(logging.DEBUG) else None
 

@@ -90,9 +90,9 @@ def calculate_structural_factor(
     qbins = np.linspace(0, nbins * qstep, nbins)
     qbin_labels = np.searchsorted(qbins, qr, "right") - 1
 
-    structural_factor = np.zeros(nbins)
-    for i in range(nbins):
-        structural_factor[i] = np.sum(amplitude_squared[qbin_labels == i])
+    structural_factor = np.bincount(
+        qbin_labels.ravel(), weights=amplitude_squared.ravel(), minlength=nbins
+    )[:nbins]
 
     if return_fft:
         return qbins, structural_factor, F
@@ -163,8 +163,9 @@ def set_structural_factors(
     else:
         raise ValueError("Input data must be a 2D or 3D array.")
 
-    interp_func = interpolate.interp1d(qbins, ratio, bounds_error=False, fill_value=0)
-    ratio_interp = interp_func(qr)
+    ratio_interp = np.interp(qr.ravel(), qbins, ratio, left=0.0, right=0.0).reshape(
+        qr.shape
+    )
 
     modified_data = np.fft.ifftn(fft * ratio_interp)
 

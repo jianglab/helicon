@@ -265,23 +265,15 @@ def average_quaternions(Q: np.ndarray, w: np.ndarray | None = None) -> np.ndarra
     assert w is None or len(w) == Q.shape[0]
 
     M = Q.shape[0]
-    A = np.zeros((4, 4))
-    weightSum = 0
-
+    Q_arr = np.asarray(Q, dtype=np.float64)
     if w is None:
-        w = np.ones(M)
+        A = (Q_arr.T @ Q_arr) / M
+    else:
+        w_arr = np.asarray(w, dtype=np.float64)
+        A = (Q_arr.T * w_arr) @ Q_arr / np.sum(w_arr)
 
-    for i in range(M):
-        q = Q[i, :]
-        A = w[i] * np.outer(q, q) + A
-        weightSum += w[i]
-
-    A = (1.0 / weightSum) * A
-    eigenValues, eigenVectors = np.linalg.eig(A)
-    eigenVectors = eigenVectors[:, eigenValues.argsort()[::-1]]
-    ret = np.real(eigenVectors[:, 0]).ravel()
-    ret = np.array(ret)
-    return ret
+    _, eigenVectors = np.linalg.eigh(A)
+    return eigenVectors[:, -1].ravel()
 
 
 def average_relion_eulers(

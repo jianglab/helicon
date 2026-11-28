@@ -439,7 +439,8 @@ def _centred_cross_meridian(image, cutoff_res, apix):
     # meridian_offset takes the filament horizontal and gives the offset across it
     offset = helix_transform.meridian_offset(img.T)
     F = np.fft.fft2(img)
-    power = np.abs(np.fft.rfft2(img)) ** 2
+    F_half = F[:, : nx // 2 + 1]
+    power = F_half.real**2 + F_half.imag**2
     excess = power / helix_transform.ring_noise(power) - 1.0
     k_max = int(nx * apix / cutoff_res)
     xs = np.arange(1, min(k_max, nx // 2 - 1) + 1)

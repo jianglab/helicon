@@ -161,6 +161,23 @@ class TestFftRescaleWithoutFinufft:
         out = transforms.fft_rescale(data, apix=1.0, output_size=output_size)
         np.testing.assert_allclose(out, ref, rtol=1e-4, atol=1e-4)
 
+    def test_batch_matches_single_and_numpy_fallback(self, monkeypatch):
+        pytest.importorskip("finufft")
+        rng = np.random.default_rng(2)
+        stack = rng.normal(size=(4, 16, 20))
+        ref = np.stack(
+            [
+                transforms.fft_rescale(img, apix=1.0, output_size=(18, 14))
+                for img in stack
+            ]
+        )
+        batched = transforms.fft_rescale_batch(stack, apix=1.0, output_size=(18, 14))
+        np.testing.assert_allclose(batched, ref, rtol=1e-5, atol=1e-5)
+
+        monkeypatch.setattr(transforms, "_HAS_FINUFFT", False)
+        batched_np = transforms.fft_rescale_batch(stack, apix=1.0, output_size=(18, 14))
+        np.testing.assert_allclose(batched_np, ref, rtol=1e-4, atol=1e-4)
+
 
 class TestDispatch:
     """The public helicon.apply_helical_symmetry, through its numba/numpy switch."""
