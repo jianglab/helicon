@@ -201,7 +201,10 @@ def hill_tab_ui():
                             ui.output_ui("hill_symmetry_message"),
                             ui.output_ui("hill_symmetry_progress"),
                             ui.output_ui("hill_symmetry_warning"),
+                            ui.output_ui("hill_symmetry_notes"),
                             ui.output_data_frame("hill_symmetry_candidates"),
+                            ui.output_ui("hill_symmetry_lines_caption"),
+                            ui.output_data_frame("hill_symmetry_lines"),
                             style="margin: 0.5em 0 1em 0;",
                         ),
                         ui.HTML(

@@ -63,13 +63,171 @@ class TestParity:
         b = li.parity_agreement(li.prepare([shifted], APIX, CUTOFF), heights, orders)
         assert b == pytest.approx(a, abs=0.05)
 
-    def test_a_shift_across_the_axis_is_taken_out(self):
-        img = _helix(csym=6)
-        moved = np.roll(img, 9, axis=1)
+    def test_a_shift_across_the_axis_is_taken_out_when_asked(self):
+        moved = np.roll(_helix(csym=6), 9, axis=1)
         heights, orders = _lines(29.4, 21.92, 6)
-        assert (
-            li.parity_agreement(li.prepare([moved], APIX, CUTOFF), heights, orders)
-            > 0.8
+        spectra = li.prepare([moved], APIX, CUTOFF, recentre=True)
+        assert li.parity_agreement(spectra, heights, orders) > 0.8
+
+    def test_hill_centres_the_images_it_searches(self):
+        # the search takes the images as centred: HILL's upright transform does it
+        moved = np.roll(_helix(csym=6), 9, axis=1)
+        heights, orders = _lines(29.4, 21.92, 6)
+        off = li.prepare([moved], APIX, CUTOFF)
+        centred = li.prepare(
+            hill_compute.images_for_indexing([moved], [None], APIX), APIX, CUTOFF
+        )
+        assert li.parity_agreement(off, heights, orders) < li.MIN_PARITY
+        assert li.parity_agreement(centred, heights, orders) > 0.8
+
+
+class TestLinesOfBothParities:
+    """A line read where its lowest order is alone: n = 1 near the meridian, n = 10 beyond."""
+
+    RADIUS = 35.0  # J_10 starts 3.9 columns out: columns 1 to 3 are n = 1 alone
+
+    @staticmethod
+    def _spectra():
+        ny = nx = 64
+        apix, cutoff = 2.0, 4.0
+        rows = np.arange(1, ny // 2)
+        phasors = np.zeros((len(rows), 31), dtype=complex)
+        phasors[7, :3] = -1.0  # row 8: odd near the meridian
+        phasors[7, 3:16] = 3.0  # and even, stronger, farther out
+        signed_cum = np.zeros((len(rows), 32), dtype=complex)
+        signed_cum[:, 1:] = np.cumsum(phasors, axis=1)
+        weight_cum = np.zeros((len(rows), 32))
+        weight_cum[:, 1:] = np.cumsum(np.abs(phasors), axis=1)
+        return li._Spectra(
+            (ny, nx),
+            apix,
+            cutoff,
+            np.zeros((ny, nx // 2 + 1)),
+            rows,
+            signed_cum[:, -1],
+            1,
+            signed_cum=signed_cum,
+            weight_cum=weight_cum,
+        )
+
+    def test_the_lowest_order_is_read_before_the_other_parity_starts(self):
+        spectra = self._spectra()
+        height = np.array([8.0 / (64 * 2.0)] * 2)
+        orders = np.array([1, 10])
+        # read whole, the row is even and n = 1 is refused; read where n = 1 is
+        # alone, it is odd, as n = 1 is
+        assert li.parity_agreement(spectra, height, orders) == pytest.approx(-1.0)
+        assert li.parity_agreement(
+            spectra, height, orders, self.RADIUS
+        ) == pytest.approx(1.0)
+
+    def test_signal_nearer_the_meridian_than_the_lowest_order_counts_against(self):
+        spectra = self._spectra()
+        height = np.array([8.0 / (64 * 2.0)])
+        whole = li.parity_agreement(spectra, height, np.array([10]))
+        read = li.parity_agreement(spectra, height, np.array([10]), self.RADIUS)
+        assert whole == pytest.approx(1.0)
+        assert read == pytest.approx(39.0 / 42.0)
+
+
+class TestLayerLineReport:
+    """What the strong layer lines of the images say, and how a candidate fares on each."""
+
+    def test_each_line_has_its_parity_near_the_meridian(self):
+        # C3: odd orders on alternate lines
+        spectra = li.prepare([_helix(14.0, 21.9, 3, noise=1.0)], APIX, CUTOFF)
+        lines = li.layer_line_report(spectra, 77.6)
+        assert len(lines) >= 5
+        assert lines == sorted(lines, key=lambda line: line.height)
+        assert all(line.z >= 4.0 for line in lines)
+        clear = [line for line in lines if line.clarity > 0.8]
+        assert any(line.phase > 150 for line in clear)  # odd
+        assert any(line.phase < 30 for line in clear)  # even
+        assert li.phases_are_clear(lines)
+
+    def test_the_helix_agrees_with_its_lines_and_a_wrong_member_does_not(self):
+        spectra = li.prepare([_helix(csym=6, noise=1.0)], APIX, CUTOFF)
+        lines = li.layer_line_report(spectra, 77.6)
+        right = li.check_lines(spectra, lines, 6, 29.4, 21.92, 77.6)
+        assert [c["check"] for c in right] == ["agrees"] * len(lines)
+        assert right[0]["orders"] == (6,)
+        # C3 at twice the twist: the same heights, odd orders where C6 has even
+        wrong = li.check_lines(spectra, lines, 3, 58.8, 21.92, 77.6)
+        assert any(c["check"] == "disagrees: PD is even" for c in wrong)
+        # a lattice with no line on the strong lines (1/46 and 1/22 A): its lines
+        # are at 1/60, 1/40, 1/30, 1/24 and 1/20 A
+        other = li.check_lines(spectra, lines, 1, 90.0, 30.0, 77.6)
+        assert any(c["check"] == "disagrees: no line" for c in other)
+
+    def test_a_line_that_starts_too_near_the_meridian_rules_out_a_high_order(self):
+        spectra = li.prepare([_helix(14.0, 21.9, 3, noise=1.0)], APIX, CUTOFF)
+        lines = li.layer_line_report(spectra, 77.6)
+        # C6 at half the twist puts orders twice as high on the same lines
+        checks = li.check_lines(spectra, lines, 6, 7.0, 21.9, 77.6)
+        assert any("starts too far out" in c["check"] for c in checks)
+
+    def test_the_search_returns_its_spectra_when_asked(self):
+        found, spectra = li.index_images(
+            [_helix(noise=1.0)],
+            APIX,
+            77.6,
+            CUTOFF,
+            return_spectra=True,
+            **TestSearch.SEARCH,
+        )
+        assert found[0].csym == 6
+        assert spectra.n_images == 1 and spectra.signed_cum.shape[0] == 63
+
+    def test_the_table_has_a_row_per_line_and_the_checks_of_a_candidate(self):
+        spectra = li.prepare([_helix(csym=6, noise=1.0)], APIX, CUTOFF)
+        lines = li.layer_line_report(spectra, 77.6)
+        plain = hill_compute.layer_lines_table(lines)
+        assert len(plain) == len(lines)
+        assert list(plain.columns) == ["Y (1/Å)", "σ", "PD°", "Clear", "Starts", "n ≤"]
+        assert plain["Y (1/Å)"][0] == f"1/{1 / lines[0].height:.1f}"
+        checked = hill_compute.layer_lines_table(
+            lines, li.check_lines(spectra, lines, 6, 29.4, 21.92, 77.6)
+        )
+        assert list(checked["n"])[:1] == ["6"]
+        assert set(checked["Check"]) == {"✓"}
+        wrong = hill_compute.layer_lines_table(
+            lines, li.check_lines(spectra, lines, 3, 58.8, 21.92, 77.6)
+        )
+        assert "✗ PD is even" in set(wrong["Check"])
+
+    def test_the_tab_says_when_the_lines_cannot_settle_the_search(self):
+        from helicon.webApps.tabs import hill_tab
+
+        def line(z, clarity, height=1 / 26.0):
+            return li.LayerLine(12, height, z, 0.0, 2, 0.0, clarity)
+
+        best = li.Candidate(1, 65.0, 4.75, 1.0, 1.0, 0.5, 35.0)
+        # the strongest line unclear, the others clear
+        lines = [line(400, 0.1), line(300, 0.9, 1 / 17.4), line(300, 0.9, 1 / 13.0)]
+        notes = hill_tab._symmetry_notes(lines, best, 7.4)
+        titles = [title for title, _ in notes]
+        assert titles == [
+            "Odd and even orders are hard to tell apart.",
+            "The rise is finer than the resolution limit.",
+        ]
+        assert "the strongest layer line (1/26.0 Å" in notes[0][1]
+        assert "4.75 Å" in notes[1][1]
+        # most lines unclear
+        most = hill_tab._symmetry_notes([line(400, 0.1), line(300, 0.2)], best, 7.4)
+        assert "most of the layer lines" in most[0][1]
+        clear = li.Candidate(6, 29.4, 21.92, 1.0, 1.0, 0.9, 77.6)
+        assert hill_tab._symmetry_notes([line(800, 0.9)], clear, 7.0) == []
+
+    def test_the_lines_and_notes_are_shown_with_the_candidates(self):
+        from _ui import page
+        from helicon.webApps.tabs import hill_tab
+
+        shown = page(hill_tab.hill_tab_ui)
+        assert shown.comes_before(
+            "hill_symmetry_notes",
+            "hill_symmetry_candidates",
+            "hill_symmetry_lines_caption",
+            "hill_symmetry_lines",
         )
 
 

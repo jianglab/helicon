@@ -634,6 +634,54 @@ def candidates_table(candidates, twist_sign=1.0, ranks=None):
     return pd.DataFrame(rows)
 
 
+def layer_lines_table(lines, checks=None):
+    """The strong layer lines of the searched images as HILL shows them, one row each.
+
+    Parameters
+    ----------
+    lines : sequence of layerline_index.LayerLine
+        ``layerline_index.layer_line_report``.
+    checks : sequence of dict, optional
+        ``layerline_index.check_lines`` for a candidate, one per line: adds the
+        orders it puts on each line and whether the line agrees.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Narrow, for HILL's sidebar: ``Y (1/Å)`` as ``1/spacing``; with
+        ``checks``, ``Check`` (``✓``, or ``✗`` or ``?`` with the reason) and ``n``,
+        the lowest order the candidate puts on the line (and that of the other
+        parity); ``σ``, its strength; ``PD°``, the phase difference across the
+        meridian where it starts (0: even order, 180: odd); ``Clear``, how clear
+        that PD is (0: random, 1: all at 0 or 180); ``Starts``, where it starts
+        away from the meridian (1/Å); ``n ≤``, the highest lowest order that start
+        allows.
+    """
+    import pandas as pd
+
+    marks = {"agrees": "✓", "disagrees": "✗", "unclear": "?"}
+    rows = []
+    for k, line in enumerate(lines):
+        row = {"Y (1/Å)": f"1/{1.0 / line.height:.1f}"}
+        if checks is not None:
+            # what decides first: the sidebar is narrow
+            check = checks[k]
+            verdict, _, reason = check["check"].partition(": ")
+            row["Check"] = f"{marks.get(verdict, verdict)} {reason}".strip()
+            row["n"] = ", ".join(str(n) for n in check["orders"]) or "-"
+        row.update(
+            {
+                "σ": int(round(line.z)),
+                "PD°": int(round(line.phase)),
+                "Clear": round(float(line.clarity), 2),
+                "Starts": f"1/{1.0 / line.start:.0f}" if line.start > 0 else "0",
+                "n ≤": int(line.max_order),
+            }
+        )
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 @helicon.cache(cache_dir=str(helicon.cache_dir / "hill"), expires_after=7, verbose=0)
 def transform_2d_image(data, angle, dx, dy, negate, apix):
     """Rotate, shift, and optionally negate a 2D image."""

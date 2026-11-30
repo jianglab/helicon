@@ -2643,6 +2643,9 @@ def hill_tab_server(input, output, session):
 
     # ── Suggest csym, twist and rise from the layer lines ────────
     symmetry_candidates = reactive.value([])
+    # the whole result of the last search: its candidates, the pooled spectra, the
+    # strong layer lines (layerline_index.layer_line_report), the radius and limit
+    symmetry_result = reactive.value(None)
     symmetry_message = reactive.value("")
     symmetry_progress = reactive.value((0, 0))  # steps done, steps in all
     # Written by the thread the search runs in, which may not touch a reactive
@@ -2664,20 +2667,30 @@ def hill_tab_server(input, output, session):
                     "hill_symmetry_progress", _progress_bar(done, total)
                 )
 
+        def search():
+            found, spectra = layerline_index.index_images(
+                images,
+                apix,
+                radius,
+                cutoff_res,
+                twists=twists,
+                rises=rises,
+                top=40,  # the table shows 8, and the alternatives of the best
+                progress=progress,
+                return_spectra=True,
+            )
+            return dict(
+                found=found,
+                spectra=spectra,
+                lines=layerline_index.layer_line_report(spectra, radius),
+                radius=radius,
+                cutoff=cutoff_res,
+            )
+
         _symmetry_steps.update(done=0, total=0)
         # in a thread, so that the page answers; the search spreads itself
         # over processes
-        return await asyncio.to_thread(
-            layerline_index.index_images,
-            images,
-            apix,
-            radius,
-            cutoff_res,
-            twists=twists,
-            rises=rises,
-            top=40,  # the table shows 8, and the alternatives of the best
-            progress=progress,
-        )
+        return await asyncio.to_thread(search)
 
     def _symmetry_message_ui(text):
         return ui.p(text, style="font-size: 0.85em; margin: 0.4em 0;")
@@ -2760,6 +2773,7 @@ def hill_tab_server(input, output, session):
         radius = input.hill_diameter() / 2
         cutoff = max(input.hill_cutoff_res_x(), 2.0 * apix)
         symmetry_candidates.set([])
+        symmetry_result.set(None)
         searching = (
             f"Searching {len(images)} image{'s' if len(images) > 1 else ''} "
             f"(radius {radius:.0f} Å, resolution limit {cutoff:.1f} Å, "
@@ -2777,7 +2791,9 @@ def hill_tab_server(input, output, session):
     def _symmetry_search_finished():
         status = _symmetry_search.status()
         if status == "success":
-            found = _symmetry_search.result()
+            result = _symmetry_search.result()
+            found = result["found"]
+            symmetry_result.set(result)
             symmetry_candidates.set(list(zip(*hill.candidates_to_show(list(found)))))
             symmetry_message.set(
                 "Click a row to use it. The hand of the helix (the sign of the twist) "
@@ -2838,6 +2854,74 @@ def hill_tab_server(input, output, session):
         ui.update_numeric("hill_csym", value=int(choice.csym))
         ui.update_numeric("hill_rise", value=round(float(choice.rise), 3))
         ui.update_numeric("hill_twist", value=round(sign * float(choice.twist), 3))
+
+    @render.ui
+    def hill_symmetry_notes():
+        """What the search could not tell, from the layer lines of the images."""
+        result = symmetry_result()
+        req(result is not None and len(result["found"]))
+        notes = _symmetry_notes(result["lines"], result["found"][0], result["cutoff"])
+        req(notes)
+        return ui.TagList(
+            *[
+                ui.div(
+                    ui.strong(title + " "),
+                    text,
+                    class_="alert alert-warning",
+                    role="alert",
+                    style="font-size: 0.85em; padding: 0.5em 0.75em; margin: 0.4em 0;",
+                )
+                for title, text in notes
+            ]
+        )
+
+    @reactive.calc
+    def _checked_symmetry():
+        """The helix the layer lines are checked against: the csym, twist and rise set.
+
+        Clicking a candidate sets them, and so does typing one's own.
+        """
+        csym, twist, rise = input.hill_csym(), input.hill_twist(), input.hill_rise()
+        req(csym and twist is not None and rise)
+        req(int(csym) >= 1 and float(rise) > 0)
+        return int(csym), float(twist), float(rise)
+
+    @render.ui
+    def hill_symmetry_lines_caption():
+        result = symmetry_result()
+        req(result is not None and len(result["lines"]))
+        csym, twist, rise = _checked_symmetry()
+        return ui.p(
+            ui.strong("Layer lines of the images"),
+            f", checked against C{csym}, {twist:.2f}°, {rise:.2f} Å (click a "
+            "candidate, or set a csym, twist and rise, to check another). Check: ✓ "
+            "agrees, ✗ disagrees, ? cannot tell. n: the lowest Bessel order that "
+            "helix puts on the line, and of the other parity. σ: the strength of the "
+            "line over the noise. PD°: the phase difference across the meridian "
+            "where the line starts, 0 for an even order and 180 for an odd one; "
+            "Clear: how clearly (0 to 1). Starts: where the line starts away from "
+            "the meridian (1/Å), which bounds its lowest order (n ≤).",
+            style="font-size: 0.85em; margin: 0.6em 0 0.2em 0;",
+        )
+
+    @render.data_frame
+    def hill_symmetry_lines():
+        from ..lib import layerline_index
+
+        result = symmetry_result()
+        req(result is not None and len(result["lines"]))
+        csym, twist, rise = _checked_symmetry()
+        checks = layerline_index.check_lines(
+            result["spectra"],
+            result["lines"],
+            csym,
+            abs(twist),
+            rise,
+            result["radius"],
+        )
+        return render.DataGrid(
+            hill.layer_lines_table(result["lines"], checks), width="100%"
+        )
 
     # ── Auto-detect filament diameter ────────────────────────────
     @reactive.effect
@@ -3663,6 +3747,61 @@ def _csym_warning_text(group):
             "which tells them apart more reliably."
         )
     return text
+
+
+def _symmetry_notes(lines, best, cutoff_res):
+    """What the user is told when the layer lines cannot settle the search.
+
+    Parameters
+    ----------
+    lines : sequence of layerline_index.LayerLine
+        The strong lines of the searched images (``layer_line_report``).
+    best : layerline_index.Candidate
+        The first candidate.
+    cutoff_res : float
+        The resolution limit of the search, A.
+
+    Returns
+    -------
+    list of tuple
+        ``(title, text)`` per note; empty when there is nothing to say.
+    """
+    from ..lib import layerline_index
+
+    notes = []
+    if lines:
+        strongest = max(lines, key=lambda line: line.z)
+        most = not layerline_index.phases_are_clear(lines)
+        if most or strongest.clarity < layerline_index.CLEAR_PHASES:
+            where = (
+                "most of the layer lines"
+                if most
+                else f"the strongest layer line (1/{1.0 / strongest.height:.1f} Å, "
+                f"PD clarity {strongest.clarity:.2f})"
+            )
+            notes.append(
+                (
+                    "Odd and even orders are hard to tell apart.",
+                    f"The phase difference across the meridian is unclear on {where}: "
+                    "orders of both parities may start together on it (n and n ± 11 "
+                    "on a flagellar filament), or the images are not centred. "
+                    "Helices of other groups that put their lines at the same heights "
+                    "may be right: click them and compare, line by line, in the "
+                    "table of layer lines.",
+                )
+            )
+    if best.rise < cutoff_res:
+        notes.append(
+            (
+                "The rise is finer than the resolution limit.",
+                f"The best rise ({best.rise:.2f} Å) is finer than the resolution limit "
+                f"({cutoff_res:.1f} Å), so no line of m = 1 is within it: the rise is "
+                "inferred from the Bessel orders of the lines that are, and helices with "
+                "other rises can fit as well. Lower the resolution limit X towards "
+                "Nyquist if the images allow, and check the table of layer lines.",
+            )
+        )
+    return notes
 
 
 def _init_layer_lines(fig_ellipses, figs_image):

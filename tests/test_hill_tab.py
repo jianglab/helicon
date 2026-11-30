@@ -1089,6 +1089,7 @@ class TestActiveImageGallery:
             h.ns.update(
                 symmetry_message=message,
                 symmetry_candidates=reactive.Value([]),
+                symmetry_result=reactive.Value(None),
                 _symmetry_search=search,
             )
             h.ns["hill"].images_for_indexing = lambda images, *a: images

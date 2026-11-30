@@ -128,7 +128,10 @@ cannot tell t from −t, so a larger twist is a helix already tried. The table g
 - looks for the heights of the layer lines first. The rise and the product csym × twist fix them, so several
   symmetries can put their lines at the same heights (C4 at 45°, C6 at 30° and C8 at 22.5°, for example);
 - scores each candidate by how well its predicted layer lines fit the power spectrum, times how well the
-  phase differences across the meridian agree with the even or odd Bessel orders it predicts;
+  phase differences across the meridian agree with the even or odd Bessel orders it predicts. Each line is
+  read from where its lowest order can start to where an order of the other parity can: beyond, orders of
+  both parities mix (n and n ± 11 on every line of a flagellar filament) and the phases say nothing. The images
+  are taken as HILL centred them, as in the PD plot;
 - lowers the score of a candidate that predicts layer lines where the transform has none;
 - among the candidates with the same line heights, reads the Bessel order of each strong layer line from where
   it starts away from the meridian. This depends on the *Tube/filament diameter (Å)*.
@@ -156,6 +159,28 @@ A, and compare the drawn layer lines with the power spectrum and the PD plot, as
 several class averages together, and confirm the choice with a 3D reconstruction ([HI3D](hi3d.md), [Denovo3D](denovo3d.md))
 or a known structure. When the resolution limit is coarser than the rise (in Å), the layer lines of m = 1 or
 −1 are out of reach, and the search cannot tell the rise.
+
+Two notes say when the layer lines cannot settle the search: **Odd and even orders are hard to tell apart.**
+when the PD of the strongest layer line (or of most of them) is unclear, and **The rise is finer than the
+resolution limit.** when the best rise is. Both appear for flagellar filaments (C1, twist 65.4°, rise 4.7 Å)
+at the default limit, where the search ranks lattices of high csym first.
+
+Below the candidates, **Layer lines of the images** lists the strong lines of the searched images, one row
+each, checked against the csym, twist and rise set above (click a candidate, or type your own):
+
+- *Y (1/Å)*: the height of the line;
+- *Check*: ✓ the helix agrees with the line, ✗ it does not (*no line*: it has none there; *starts too far
+  out*: much of the line lies nearer the meridian than its lowest order can start; *PD is odd/even*: the
+  phases have the other parity), ? the images cannot tell (*mixed parities*, *PD*);
+- *n*: the lowest Bessel order the helix puts on the line, and the lowest of the other parity;
+- *σ*: the strength of the line over the noise;
+- *PD°* and *Clear*: the phase difference across the meridian where the line starts (0° for an even order,
+  180° for an odd one) and how clearly the images show it (0 to 1);
+- *Starts* and *n ≤*: where the line starts away from the meridian (1/Å), and the highest lowest order that
+  allows at the diameter.
+
+A candidate with ✗ on strong lines is wrong, whatever its score; one with ✓ and ? only is consistent with
+what the images show.
 
 ## Example 1: VipA/VipB
 

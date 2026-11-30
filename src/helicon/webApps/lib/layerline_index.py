@@ -11,7 +11,12 @@ the others cannot:
   ``n`` and by 180 degrees for odd ``n``, on every line. An even csym has only
   even orders, an odd csym has odd orders on alternate lines. A shift of the image
   along the axis multiplies both sides alike and drops out. This tells C3 at twist
-  59 from C6 at twist 30, which have the same line heights.
+  59 from C6 at twist 30, which have the same line heights. Farther from the
+  meridian the higher orders of a line start too, and where one of the other parity
+  has (``n`` and ``n + 11`` meet on every line of a filament of 11
+  protofilaments) the phases say nothing: each line is read only from where its
+  lowest order can start to where the lowest of the other parity can
+  (:func:`parity_agreement`).
 * **The radial profile of each line.** A line of order ``n`` is ``J_n(2 pi R X)``:
   nothing within an onset that grows with ``n`` (the absence of high orders near
   the meridian), then lobes whose places depend on ``n``. Among helices with the
@@ -59,6 +64,13 @@ MEMBER_POWER = 2.0
 ONSET_SIGMA = 3.0
 # the radius is only known roughly; these multiples of it are tried
 RADIUS_FACTORS = (0.94, 1.0, 1.06)
+# the parities are read where each order of a helix can start, from this multiple of
+# the radius given: HILL's diameter is that of the bulk of the density, and an order
+# starts nearer the meridian the larger the radius, so a larger one forbids less and
+# leaves fewer pixels to a mix of orders of both parities. On the cases of
+# tests/quality_scenarios.py and five more (HILL's class averages, MAVS, F-actin)
+# 1.25 did as well as or better than 1.0 and 1.5
+OUTER_RADIUS_FACTOR = 1.25
 
 
 @dataclass
@@ -99,7 +111,17 @@ class _Spectra:
     """What the search needs of a set of images, summed over them."""
 
     def __init__(
-        self, shape, apix, cutoff_res, excess, rows, signed, n_images, density=None
+        self,
+        shape,
+        apix,
+        cutoff_res,
+        excess,
+        rows,
+        signed,
+        n_images,
+        density=None,
+        signed_cum=None,
+        weight_cum=None,
     ):
         self.shape = shape
         # the radial density of the helix, (r, rho), from the images (radial_density)
@@ -109,6 +131,15 @@ class _Spectra:
         self.excess = excess  # power / noise - 1, in the layout of rfft2, summed
         self.rows = rows  # the layer-line rows 1 .. ny/2 - 1
         self.signed = signed  # per row: the coherent sum across the meridian, summed
+        # per row, the same sum and that of its weights from the meridian out: column
+        # k holds the columns 1 .. k of the transform (column 0 is 0)
+        if signed_cum is None:
+            signed_cum = np.zeros((len(signed), 2), dtype=complex)
+            signed_cum[:, 1] = signed
+        self.signed_cum = signed_cum
+        self.weight_cum = (
+            np.abs(signed_cum) if weight_cum is None else np.asarray(weight_cum)
+        )
         self.n_images = n_images
         ny, nx = shape
         fy = np.fft.fftfreq(ny)[:, None] * ny
@@ -131,6 +162,40 @@ class _Spectra:
         self._excess_centred = self._excess_valid - ring_mean[self._ring]
         self._fy = np.fft.fftfreq(ny, apix)
         self._fx = np.fft.rfftfreq(nx, apix)
+
+    def onset_pixels(self, radius, n_max):
+        """Where the line of each order 0 .. ``n_max`` can start, in columns of the transform.
+
+        Parameters
+        ----------
+        radius : float
+            The outer radius, A.
+        n_max : int
+
+        Returns
+        -------
+        numpy.ndarray
+            ``(n_max + 1,)``: ``X`` of the onset of ``J_n`` at ``radius``
+            (``layerlines.bessel_onsets``) times ``nx * apix``.
+        """
+        from helicon.lib import layerlines
+
+        n_max = int(n_max)
+        on = layerlines.bessel_onsets(max(n_max, 1))[: n_max + 1]
+        return on / (2.0 * np.pi * float(radius)) * self.shape[1] * self.apix
+
+    def phase_columns(self, radius, n_max):
+        """The index of :attr:`signed_cum` that sums the columns nearer the meridian than each order can start.
+
+        Returns
+        -------
+        numpy.ndarray
+            ``(n_max + 1,)`` int, for the orders 0 .. ``n_max``
+            (:meth:`onset_pixels`).
+        """
+        k_max = self.signed_cum.shape[1] - 1
+        on = self.onset_pixels(radius, n_max)
+        return np.clip(np.ceil(on).astype(np.intp) - 1, 0, k_max)
 
     def _mask_table(self, csym, radius, width=3.0):
         key = (int(csym), round(float(radius), 6), float(width))
@@ -399,15 +464,14 @@ class _Spectra:
         return float((self._excess_valid * centred).sum() / scale)
 
 
-def _centred_cross_meridian(image, cutoff_res, apix):
+def _centred_cross_meridian(image, cutoff_res, apix, recentre=False):
     """The excess of the power over the noise, and the signed strength of each layer-line row.
 
     The axis is along the rows. The signed strength of a row is the sum, over
     its pixels on one side of the meridian, of the product of the transform with
     the conjugate of that of the mirror pixel, as a phasor weighted by how far
-    both stand out of the noise, with the offset of the axis from the middle of
-    the box taken out. Its real part is positive for even orders and negative
-    for odd ones.
+    both stand out of the noise. Its real part is positive for even orders and
+    negative for odd ones when the axis is in the middle of the box.
 
     Parameters
     ----------
@@ -417,6 +481,14 @@ def _centred_cross_meridian(image, cutoff_res, apix):
         Resolution limit, A.
     apix : float
         Pixel size, A.
+    recentre : bool, optional
+        Whether to take out an offset of the axis from the middle of the box first,
+        the one that makes the phases of each line agree along it
+        (``helix_transform.meridian_offset``). Defaults to False: HILL centres the
+        images it searches (``hill_compute.images_for_indexing``), and where a line
+        holds orders of both parities (``n`` and ``n + 11`` of a flagellar
+        filament) the phases along it do not agree at any offset, and the offset
+        that comes closest was 2 to 4 pixels off and scrambled the parities.
 
     Returns
     -------
@@ -431,13 +503,17 @@ def _centred_cross_meridian(image, cutoff_res, apix):
         degrees, 0 for random phases) over the strongest 5% of the pixels, from -1
         to 1: how clean the phase difference of the image is (the dark lines of the PD plot of HILL,
         against its mosaic).
+    signed_cum, weight_cum : numpy.ndarray
+        Per row, the signed strength and the sum of the weights of its pixels from
+        the meridian out: column ``k`` sums the columns 1 to ``k`` of the transform
+        (column 0 is 0, the last holds all of ``signed``).
     """
     from . import helix_transform
 
     ny, nx = image.shape
     img = np.roll(np.asarray(image, dtype=float) - np.mean(image), -(nx // 2), axis=1)
     # meridian_offset takes the filament horizontal and gives the offset across it
-    offset = helix_transform.meridian_offset(img.T)
+    offset = helix_transform.meridian_offset(img.T) if recentre else 0.0
     F = np.fft.fft2(img)
     F_half = F[:, : nx // 2 + 1]
     power = F_half.real**2 + F_half.imag**2
@@ -459,7 +535,11 @@ def _centred_cross_meridian(image, cutoff_res, apix):
     quality = float(
         (weight[strong] * c2[strong]).sum() / max(weight[strong].sum(), 1e-30)
     )
-    return excess, rows, phasor.sum(axis=1), quality
+    signed_cum = np.zeros((len(rows), len(xs) + 1), dtype=complex)
+    np.cumsum(phasor, axis=1, out=signed_cum[:, 1:])
+    weight_cum = np.zeros((len(rows), len(xs) + 1))
+    np.cumsum(weight, axis=1, out=weight_cum[:, 1:])
+    return excess, rows, phasor.sum(axis=1), quality, signed_cum, weight_cum
 
 
 def radial_density(images, apix, cutoff_res):
@@ -541,7 +621,7 @@ def radial_density(images, apix, cutoff_res):
     return r, rho
 
 
-def prepare(images, apix, cutoff_res, radial=False, pd_weight=None):
+def prepare(images, apix, cutoff_res, radial=False, pd_weight=None, recentre=False):
     """The spectra of a set of images of one helix, summed.
 
     Parameters
@@ -568,6 +648,10 @@ def prepare(images, apix, cutoff_res, radial=False, pd_weight=None):
         of the best candidate over the second by 5 to 10%; weighting each pixel of
         the power by the local coherence as well was worse (C6 first on 7 of 13
         single images, from 10). Defaults to None: all alike.
+    recentre : bool, optional
+        Whether each image's axis is put in the middle of its box first
+        (:func:`_centred_cross_meridian`). Defaults to False: the images are taken
+        as centred.
 
     Returns
     -------
@@ -583,12 +667,15 @@ def prepare(images, apix, cutoff_res, radial=False, pd_weight=None):
         raise ValueError("no images")
     if any(i.shape != images[0].shape for i in images):
         raise ValueError("the images must all have the same shape")
-    excess, signed = 0.0, 0.0
+    excess, signed, signed_cum, weight_cum = 0.0, 0.0, 0.0, 0.0
     weights = []
     for image in images:
-        e, rows, s, quality = _centred_cross_meridian(image, cutoff_res, apix)
+        e, rows, s, quality, s_cum, w_cum = _centred_cross_meridian(
+            image, cutoff_res, apix, recentre
+        )
         w = max(quality, 0.0) ** 2 if pd_weight == "image" else 1.0
         excess, signed = excess + w * e, signed + w * s
+        signed_cum, weight_cum = signed_cum + w * s_cum, weight_cum + w * w_cum
         weights.append(w)
     density = radial_density(images, apix, cutoff_res) if radial else None
     # noise adds in quadrature: the z-scores are scaled by the root of the sum of the
@@ -606,11 +693,83 @@ def prepare(images, apix, cutoff_res, radial=False, pd_weight=None):
         signed,
         n_effective,
         density=density,
+        signed_cum=signed_cum,
+        weight_cum=weight_cum,
     )
 
 
-def parity_agreement(spectra, heights, orders):
+_NO_ORDER = 1 << 29  # a row with no line of that parity
+
+
+def _row_orders(spectra, heights, orders):
+    """The lowest order of each parity a helix puts on each row, within a row of it.
+
+    Parameters
+    ----------
+    spectra : _Spectra
+    heights, orders : numpy.ndarray
+        The lines of the helix (``layerlines.layer_line_heights``).
+
+    Returns
+    -------
+    lo, hi : numpy.ndarray
+        For the rows 1 .. ``ny // 2 - 1`` (index ``row - 1``): the lowest
+        ``|order|`` near the row, and the lowest of the other parity
+        (:data:`_NO_ORDER` for none).
+    """
+    ny = spectra.shape[0]
+    n_rows = len(spectra.rows)
+    centres = np.rint(np.abs(heights) * (ny * spectra.apix)).astype(np.intp)
+    abs_orders = np.abs(np.asarray(orders, dtype=np.intp))
+    in_range = centres <= n_rows + 1
+    best = []
+    for parity in (0, 1):
+        pick = in_range & ((abs_orders & 1) == parity)
+        lowest = np.full(n_rows + 3, _NO_ORDER, dtype=np.intp)
+        np.minimum.at(lowest, centres[pick], abs_orders[pick])
+        best.append(
+            np.minimum(np.minimum(lowest[:-2], lowest[1:-1]), lowest[2:])[:n_rows]
+        )
+    return np.minimum(*best), np.maximum(*best)
+
+
+def _read_columns(phase_columns, lo, hi, k_end):
+    """The columns of each row that tell the parity of its lowest order.
+
+    From where the lowest order ``lo`` can start to where the lowest order of the
+    other parity ``hi`` can (:meth:`_Spectra.phase_columns`); a row with no line
+    is read nowhere and all of it is before its start.
+
+    Returns
+    -------
+    k_lo, k_hi : numpy.ndarray
+        Indices of :attr:`_Spectra.signed_cum`: the columns ``k_lo + 1 .. k_hi``
+        are read, those up to ``k_lo`` are nearer the meridian than ``lo`` starts.
+    """
+    top = len(phase_columns) - 1
+    has_lo = lo < _NO_ORDER
+    k_lo = np.where(
+        has_lo, phase_columns[np.where(has_lo, np.minimum(lo, top), 0)], k_end
+    )
+    has_hi = hi < _NO_ORDER
+    k_hi = np.where(
+        has_hi, phase_columns[np.where(has_hi, np.minimum(hi, top), 0)], k_end
+    )
+    return k_lo, np.maximum(k_hi, k_lo)
+
+
+def parity_agreement(spectra, heights, orders, radius=None):
     """How well the parities of the orders of the lines of a helix agree with the phases.
+
+    Near the meridian a layer line is the Bessel function of the lowest order on it,
+    and the phases across the meridian differ by 0 for an even order and by 180
+    degrees for an odd one. Farther out the orders above it start too, and once one
+    of the other parity has (on every line of a flagellar filament, where ``n`` and
+    ``n + 11`` meet) the phase difference is neither. With ``radius``, a line is
+    read only from where its lowest order can start to where the lowest of the other
+    parity can; what lies nearer the meridian than its lowest order can start counts
+    against it, as does a row with signal and no line. The orders start at
+    ``layerlines.bessel_onsets`` over ``2 pi radius``.
 
     Parameters
     ----------
@@ -618,35 +777,40 @@ def parity_agreement(spectra, heights, orders):
         From :func:`prepare`.
     heights, orders : numpy.ndarray
         The lines of the helix (``layerlines.layer_line_heights``).
+    radius : float, optional
+        The outer radius, A. Without it each row is read whole and its lowest order
+        decides.
 
     Returns
     -------
     float
         From -1 to 1: the signed strength that the prediction explains (even
-        order: 0 degrees, odd order: 180, the lowest order where lines overlap),
-        as a share of all the signed strength in the rows. A helix that leaves
-        strong rows without a line, or gives a line the wrong parity, scores low.
+        order: 0 degrees, odd order: 180), as a share of all the signed strength of
+        the parts of the rows read and before them. A helix that leaves strong rows
+        without a line, or gives a line the wrong parity, scores low.
     """
     ny = spectra.shape[0]
     rows = spectra.rows
     usable = (rows > 3) & (rows / (ny * spectra.apix) <= 1.0 / spectra.cutoff_res)
-    total = float(np.abs(spectra.signed[usable]).sum())
-    if total <= 0.0 or len(orders) == 0:
+    if len(orders) == 0 or not usable.any():
         return 0.0
-    n_rows = len(rows)
-    centres = np.rint(np.abs(heights) * (ny * spectra.apix)).astype(np.intp)
-    in_range = centres <= n_rows + 1
-    if not in_range.any():
+    lo, hi = _row_orders(spectra, heights, orders)
+    cum = spectra.signed_cum
+    k_end = cum.shape[1] - 1
+    if radius is None:
+        k_lo = np.where(lo < _NO_ORDER, 0, k_end)
+        k_hi = np.full(len(lo), k_end)
+    else:
+        top = int(np.max(np.where(hi < _NO_ORDER, hi, np.where(lo < _NO_ORDER, lo, 0))))
+        k_lo, k_hi = _read_columns(spectra.phase_columns(radius, top), lo, hi, k_end)
+    index = np.arange(len(lo))
+    before = cum[index, k_lo]
+    read = cum[index, k_hi] - before
+    sign = np.where((lo & 1) == 0, 1.0, -1.0)
+    total = float((np.abs(read) + np.abs(before))[usable].sum())
+    if total <= 0.0:
         return 0.0
-    # the lowest |order| wins where lines overlap near the meridian; +n and -n have the same parity
-    inf = 1 << 29
-    min_ord = np.full(n_rows + 3, inf, dtype=np.intp)
-    np.minimum.at(
-        min_ord, centres[in_range], np.abs(np.asarray(orders, dtype=np.intp))[in_range]
-    )
-    best_ord = np.minimum(np.minimum(min_ord[:-2], min_ord[1:-1]), min_ord[2:])[:n_rows]
-    predicted = np.where(best_ord < inf, np.where((best_ord & 1) == 0, 1.0, -1.0), 0.0)
-    return float((predicted[usable] * spectra.signed[usable].real).sum() / total)
+    return float((sign * read.real)[usable].sum() / total)
 
 
 def bessel_model(spectra, heights, orders, radius, width=3.0):
@@ -695,6 +859,34 @@ def bessel_model(spectra, heights, orders, radius, width=3.0):
     return profiles @ radial
 
 
+def parity_of(spectra, csym, twist, rise, radius):
+    """The parity agreement of a helix, read at its outer radius.
+
+    Parameters
+    ----------
+    spectra : _Spectra
+    csym : int
+    twist, rise : float
+        Degrees and A.
+    radius : float
+        The radius of the search, A; the lines and the parities are those at
+        :data:`OUTER_RADIUS_FACTOR` times it.
+
+    Returns
+    -------
+    float
+        :func:`parity_agreement`.
+    """
+    from helicon.lib import layerlines
+
+    outer = radius * OUTER_RADIUS_FACTOR
+    y_max = 1.0 / spectra.cutoff_res
+    heights, orders = layerlines.layer_line_heights(
+        twist, rise, csym, y_max=y_max, radius=outer, x_max=y_max
+    )
+    return parity_agreement(spectra, heights, orders, outer)
+
+
 def _score(spectra, csym, twist, rise, radii, model="mask"):
     """``(score, fit, parity, radius)`` of one helix: the best over the radii.
 
@@ -733,7 +925,7 @@ def _score(spectra, csym, twist, rise, radii, model="mask"):
     fit : float
         How well the lines fit the transform, by ``model``.
     parity : float
-        The parity agreement (:func:`parity_agreement`), from -1 to 1.
+        The parity agreement (:func:`parity_of`), from -1 to 1.
     radius : float
         The radius, A, at which it fitted best.
     """
@@ -749,7 +941,7 @@ def _score(spectra, csym, twist, rise, radii, model="mask"):
         radius=radii[0] if masked else None,
         x_max=x_max if masked else None,
     )
-    parity = parity_agreement(spectra, heights, orders)
+    parity = parity_of(spectra, csym, twist, rise, radii[0])
     if parity < MIN_PARITY:
         return 0.0, 0.0, parity, radii[0]
     lattice = heights
@@ -875,9 +1067,12 @@ class _MaskContrastTable:
         self.sigma_pix = width / 2.3548
 
         self.j_max_mask = _j_max_for(self.csym, radius, self.x_max)
-        self.j_max_parity = _j_max_for(self.csym, radius, self.y_max_parity)
+        # the parities are read at the outer radius (parity_of)
+        outer = radius * OUTER_RADIUS_FACTOR
+        self.j_max_parity = _j_max_for(self.csym, outer, self.y_max_parity)
         self.n_levels_mask = self.j_max_mask + 1
         self.n_levels_parity = self.j_max_parity + 1
+        self.phase_columns = spectra.phase_columns(outer, self.j_max_parity * self.csym)
 
         half_rows = (ny - 1) // 2
         row_has_valid = spectra.valid[1 : half_rows + 1].any(axis=1)
@@ -989,11 +1184,14 @@ def _first_pass(spectra, csym, twists, rises, radius, tolerance=0.0):
 
     rows = spectra.rows
     usable = (rows > 3) & (rows / ny_apix <= y_max_p)
-    parity_total = float(np.abs(spectra.signed[usable]).sum())
-    if parity_total <= 0.0:
+    if not usable.any() or not np.abs(spectra.signed[usable]).sum() > 0.0:
         return []
-    usable_rows_max = int(rows[usable][-1]) if usable.any() else 0
-    pw = np.where(usable, spectra.signed.real / parity_total, 0.0)[:usable_rows_max]
+    usable_rows_max = int(rows[usable][-1])
+    # parity_agreement, for all the rises of a twist at once
+    use = usable[:usable_rows_max].astype(np.float64)
+    cum = spectra.signed_cum[:usable_rows_max]
+    k_end = cum.shape[1] - 1
+    row_index = np.arange(usable_rows_max)[None, :]
 
     m_max_p = np.floor(y_max_p * rises).astype(np.intp) + 1
     m_max_m = np.floor(x_max_m * rises).astype(np.float64) + 1.0
@@ -1003,6 +1201,7 @@ def _first_pass(spectra, csym, twists, rises, radius, tolerance=0.0):
 
     ks_p = np.arange(table.n_levels_parity, dtype=np.float64)
     ks_ord_p = np.arange(table.n_levels_parity, dtype=np.intp) * csym
+    odd_level = (ks_ord_p & 1) == 1
     used_levels = table.used_levels
     n_ul = len(used_levels)
     n_km = int(used_levels[-1]) + 1
@@ -1011,7 +1210,6 @@ def _first_pass(spectra, csym, twists, rises, radius, tolerance=0.0):
     n_ry = table.n_ry
     fy_pos = table.rows_pos.astype(np.float64) / ny_apix
     inv_sigma_pix = 1.0 / table.sigma_pix
-    even_csym = (csym % 2) == 0
     inv_rises = 1.0 / rises
     max_c = usable_rows_max + 1
 
@@ -1049,22 +1247,28 @@ def _first_pass(spectra, csym, twists, rises, radius, tolerance=0.0):
 
             r_i, p_i = np.nonzero(valid)
             c_i = centres[r_i, p_i]
-            if even_csym:
-                covered = np.zeros((n_rises, max_c + 2), dtype=bool)
-                covered[r_i, c_i] = True
-                row_hit = covered[:, :-2] | covered[:, 1:-1] | covered[:, 2:]
-                parities = row_hit[:, :usable_rows_max] @ pw
-            else:
-                inf = 1 << 29
-                min_ord = np.full((n_rises, max_c + 2), inf, dtype=np.intp)
-                np.minimum.at(min_ord, (r_i, c_i), ks_ord_p[k_idx[p_i]])
-                best_ord = np.minimum(
-                    np.minimum(min_ord[:, :-2], min_ord[:, 1:-1]), min_ord[:, 2:]
-                )[:, :usable_rows_max]
-                pred = np.where(
-                    best_ord < inf, np.where((best_ord & 1) == 0, 1.0, -1.0), 0.0
+            # the lowest order of each parity on each row, within a row (_row_orders)
+            lowest = []
+            for odd in (False, True):
+                pick = odd_level[k_idx[p_i]] == odd
+                at = np.full((n_rises, max_c + 2), _NO_ORDER, dtype=np.intp)
+                np.minimum.at(at, (r_i[pick], c_i[pick]), ks_ord_p[k_idx[p_i[pick]]])
+                lowest.append(
+                    np.minimum(np.minimum(at[:, :-2], at[:, 1:-1]), at[:, 2:])[
+                        :, :usable_rows_max
+                    ]
                 )
-                parities = pred @ pw
+            lo, hi = np.minimum(*lowest), np.maximum(*lowest)
+            k_lo, k_hi = _read_columns(table.phase_columns, lo, hi, k_end)
+            before = cum[row_index, k_lo]
+            read = cum[row_index, k_hi] - before
+            sign = np.where((lo & 1) == 0, 1.0, -1.0)
+            total = (use * (np.abs(read) + np.abs(before))).sum(axis=1)
+            parities = np.where(
+                total > 0.0,
+                (use * sign * read.real).sum(axis=1) / np.maximum(total, 1e-300),
+                0.0,
+            )
 
             keep_r = np.flatnonzero(parities >= MIN_PARITY)
             if len(keep_r) == 0:
@@ -1349,6 +1553,8 @@ def index_images(
     progress=None,
     radial_profile=False,
     pd_weight=None,
+    recentre=False,
+    return_spectra=False,
 ):
     """Search for the csym, twist and rise of a helix from its straightened images.
 
@@ -1431,6 +1637,13 @@ def index_images(
     pd_weight : {None, "image"}, optional
         Whether the coherence of the phase difference across the meridian weighs the
         images of the pooled spectra; see :func:`prepare`.
+    recentre : bool, optional
+        Whether each image's axis is put in the middle of its box first; see
+        :func:`prepare`. Defaults to False: the images are taken as centred, as
+        ``hill_compute.images_for_indexing`` gives them.
+    return_spectra : bool, optional
+        Also return the pooled spectra of the images, for
+        :func:`layer_line_report`. Defaults to False.
 
     Returns
     -------
@@ -1453,7 +1666,12 @@ def index_images(
     from helicon.lib import layerlines
 
     spectra = prepare(
-        images, apix, cutoff_res, radial=radial_profile, pd_weight=pd_weight
+        images,
+        apix,
+        cutoff_res,
+        radial=radial_profile,
+        pd_weight=pd_weight,
+        recentre=recentre,
     )
     radii = (
         [radius * f for f in RADIUS_FACTORS]
@@ -1554,4 +1772,238 @@ def index_images(
                 )
             )
     best.sort(key=lambda c: -c.score)
-    return best[:top]
+    return (best[:top], spectra) if return_spectra else best[:top]
+
+
+# ── What the layer lines of the images say, line by line ─────────────
+
+# a line of the report starts where its profile along X (smoothed over 3 columns)
+# first reaches this share of its peak
+START_FRACTION = 0.1
+# below this clarity of the phase difference near the meridian, on most of the
+# lines, the search cannot tell odd orders from even ones
+CLEAR_PHASES = 0.3
+# a helix cannot have a line that has this share of its power nearer the meridian
+# than the lowest order the helix puts on it can start
+FORBIDDEN_SHARE = 0.25
+
+
+@dataclass
+class LayerLine:
+    """One strong layer line of the images (:func:`layer_line_report`).
+
+    Attributes
+    ----------
+    row : int
+        Its row of the transform.
+    height : float
+        ``Y``, 1/A.
+    z : float
+        How far it stands out of the noise, summed along X, in noise sigmas.
+    start : float
+        ``X`` where it starts away from the meridian, 1/A.
+    max_order : int
+        The highest lowest order it can have: a line of order ``n`` cannot start
+        nearer the meridian than ``J_n`` allows at the outer radius.
+    phase : float
+        The phase difference across the meridian over its first stretch, from
+        where it starts to where it first falls away, degrees from 0 (even order)
+        to 180 (odd).
+    clarity : float
+        How much of the signal of that stretch agrees on 0 or on 180 degrees, from
+        0 (random phases, or orders of both parities) to 1.
+    stretch : tuple of int
+        The indices of :attr:`_Spectra.signed_cum` that bound that stretch: its
+        columns are ``stretch[0] + 1 .. stretch[1]``.
+    """
+
+    row: int
+    height: float
+    z: float
+    start: float
+    max_order: int
+    phase: float
+    clarity: float
+    stretch: tuple = (0, 0)
+
+
+def layer_line_report(spectra, radius, z_min=4.0):
+    """The strong layer lines of the images, each with what it says of its lowest order.
+
+    Near the meridian a line is the Bessel function of its lowest order: where it
+    starts bounds that order (``J_n`` starts farther out the larger ``n``), and the
+    phase difference across the meridian there is 0 degrees for an even order and
+    180 for an odd one. These are what tell apart helices that put their lines at
+    the same heights, so they are what to look at when the search cannot (lines
+    where orders of both parities meet, rises finer than the resolution limit).
+
+    Parameters
+    ----------
+    spectra : _Spectra
+        From :func:`prepare` (or ``index_images(return_spectra=True)``).
+    radius : float
+        The radius of the search, A; the orders are bounded at
+        :data:`OUTER_RADIUS_FACTOR` times it.
+    z_min : float, optional
+        A row is a line if its excess, with its mirror row, summed along X stands
+        this many noise sigmas out, and no less than the rows next to it.
+
+    Returns
+    -------
+    list of LayerLine
+        From the equator out.
+    """
+    from scipy import ndimage
+
+    ny, nx = spectra.shape
+    n_columns = int(
+        np.searchsorted(spectra._fx, 1.0 / spectra.cutoff_res, side="right")
+    )
+    last_row = min(int(ny * spectra.apix / spectra.cutoff_res), ny // 2 - 1)
+    found = []
+    for row in range(4, last_row + 1):
+        profile = spectra.excess[row, :n_columns] + spectra.excess[ny - row, :n_columns]
+        z = profile.sum() / np.sqrt(2.0 * n_columns * spectra.n_images)
+        if z >= z_min:
+            found.append((row, float(z), profile))
+    found = [
+        line
+        for line in found
+        if all(line[1] >= o[1] for o in found if abs(o[0] - line[0]) == 1)
+    ]
+    outer = radius * OUTER_RADIUS_FACTOR
+    onsets = spectra.onset_pixels(
+        outer, int(2.0 * np.pi * outer / spectra.cutoff_res) + 8
+    )
+    k_end = spectra.signed_cum.shape[1] - 1
+    lines = []
+    for row, z, profile in found:
+        smooth = ndimage.uniform_filter1d(profile, 3, mode="nearest")
+        above = smooth >= START_FRACTION * smooth.max()
+        start = int(np.argmax(above))
+        end = start
+        while end < n_columns and above[end]:
+            end += 1
+        # the columns start .. end - 1 (signed_cum sums the columns from 1)
+        k_lo, k_hi = min(max(start, 1) - 1, k_end), min(end - 1, k_end)
+        signed = spectra.signed_cum[row - 1, k_hi] - spectra.signed_cum[row - 1, k_lo]
+        weight = spectra.weight_cum[row - 1, k_hi] - spectra.weight_cum[row - 1, k_lo]
+        lines.append(
+            LayerLine(
+                row=row,
+                height=row / (ny * spectra.apix),
+                z=z,
+                start=start / (nx * spectra.apix),
+                max_order=int(np.searchsorted(onsets, start + 1.0, side="right")) - 1,
+                phase=float(np.degrees(np.abs(np.angle(signed)))),
+                clarity=float(abs(signed.real) / weight) if weight > 0 else 0.0,
+                stretch=(k_lo, k_hi),
+            )
+        )
+    return lines
+
+
+def phases_are_clear(lines):
+    """Whether the phases near the meridian tell odd orders from even ones on the lines.
+
+    Parameters
+    ----------
+    lines : sequence of LayerLine
+        :func:`layer_line_report`.
+
+    Returns
+    -------
+    bool
+        Whether the clarity of the lines, each weighted by the square root of its
+        strength, averages :data:`CLEAR_PHASES` or more; True for no line.
+    """
+    if not lines:
+        return True
+    w = np.sqrt([line.z for line in lines])
+    return float(np.dot(w, [line.clarity for line in lines]) / w.sum()) >= CLEAR_PHASES
+
+
+def check_lines(spectra, lines, csym, twist, rise, radius):
+    """What a helix puts on each strong layer line, and whether the line agrees.
+
+    For each line of :func:`layer_line_report`: the lowest order the helix puts
+    within a row of it, and the lowest of the other parity; whether that order can
+    start where the line starts (at the outer radius); and the parity agreement of
+    the part of the line where its lowest order is alone (as :func:`parity_agreement`
+    reads it), which cannot be read where an order of the other parity starts as
+    soon. Of that part, the stretch where the line starts is read (as a person
+    reads the PD of a line), if it is within it: farther out, the higher orders of
+    the same parity may be stronger, and their phases less clean. A line disagrees when the helix has no line within a row of it, when
+    :data:`FORBIDDEN_SHARE` or more of its power lies nearer the meridian than its
+    lowest order can start, or when its phases have the other parity.
+
+    Parameters
+    ----------
+    spectra : _Spectra
+    lines : sequence of LayerLine
+    csym : int
+    twist, rise : float
+        Degrees and A.
+    radius : float
+        The radius of the search, A.
+
+    Returns
+    -------
+    list of dict
+        Per line: ``orders`` (tuple: the lowest order, and that of the other parity;
+        empty for no line), ``before`` (the share of the power of the line nearer
+        the meridian than that order can start), ``parity`` (from -1 to 1, or None where it cannot be read) and
+        ``check`` (``"agrees"``, or ``"disagrees: ..."`` or ``"unclear: ..."`` with
+        the reason).
+    """
+    from helicon.lib import layerlines
+
+    outer = radius * OUTER_RADIUS_FACTOR
+    y_max = 1.0 / spectra.cutoff_res
+    heights, orders = layerlines.layer_line_heights(
+        twist, rise, csym, y_max=y_max, radius=outer, x_max=y_max
+    )
+    lo, hi = _row_orders(spectra, heights, orders)
+    top = int(np.max(np.where(hi < _NO_ORDER, hi, np.where(lo < _NO_ORDER, lo, 0))))
+    k_end = spectra.signed_cum.shape[1] - 1
+    k_lo, k_hi = _read_columns(spectra.phase_columns(outer, top), lo, hi, k_end)
+    onsets = spectra.onset_pixels(outer, top)
+    ny = spectra.shape[0]
+    n_columns = int(
+        np.searchsorted(spectra._fx, 1.0 / spectra.cutoff_res, side="right")
+    )
+    out = []
+    for line in lines:
+        i = line.row - 1
+        if lo[i] >= _NO_ORDER:
+            out.append(
+                dict(orders=(), before=1.0, parity=None, check="disagrees: no line")
+            )
+            continue
+        here = (int(lo[i]),) + ((int(hi[i]),) if hi[i] < _NO_ORDER else ())
+        power = np.maximum(
+            spectra.excess[line.row, :n_columns]
+            + spectra.excess[ny - line.row, :n_columns],
+            0.0,
+        )
+        k = int(np.ceil(onsets[lo[i]]))
+        before = float(power[:k].sum() / max(power.sum(), 1e-30))
+        a, b = k_lo[i], k_hi[i]
+        if max(a, line.stretch[0]) < min(b, line.stretch[1]):
+            a, b = max(a, line.stretch[0]), min(b, line.stretch[1])
+        weight = spectra.weight_cum[i, b] - spectra.weight_cum[i, a]
+        signed = spectra.signed_cum[i, b] - spectra.signed_cum[i, a]
+        sign = 1.0 if lo[i] % 2 == 0 else -1.0
+        parity = float(sign * signed.real / weight) if weight > 0 else None
+        if before >= FORBIDDEN_SHARE:
+            check = "disagrees: starts too far out"
+        elif parity is None:
+            check = "unclear: mixed parities"
+        elif parity >= MIN_PARITY:
+            check = "agrees"
+        elif parity <= -MIN_PARITY:
+            check = "disagrees: PD is " + ("odd" if sign > 0 else "even")
+        else:
+            check = "unclear: PD"
+        out.append(dict(orders=here, before=before, parity=parity, check=check))
+    return out
