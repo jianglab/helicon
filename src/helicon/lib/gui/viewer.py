@@ -712,7 +712,8 @@ def _install_viewer_save_menu(viewer):
     viewbox's mouse events and **connect** new filtered wrappers that:
 
     * Block right-button events from reaching the camera (preventing zoom).
-    * Show a "Save Canvas As…" context menu on right-click press.
+    * Show a "Save Canvas As…" / "Save Slice As…" context menu on
+      right-click press.
     * Forward all other events to the original camera handler unchanged.
     """
     from unittest.mock import MagicMock
@@ -751,14 +752,10 @@ def _install_viewer_save_menu(viewer):
         def _show_save_menu():
             gpos = canvas.native.cursor().pos()
             menu = QMenu()
-            menu.addAction("Save Canvas As…")
-            menu.triggered.connect(
-                lambda action: (
-                    _save_viewport(viewer)
-                    if "Save" in (action.text() if action else "")
-                    else None
-                )
-            )
+            menu.addAction("Save Canvas As…", lambda: _save_viewport(viewer))
+            slice_action = menu.addAction("Save Slice As…", lambda: _save_slice(viewer))
+            # Only a 2D view of an image layer shows one plane to save.
+            slice_action.setEnabled(_current_slice(viewer) is not None)
             menu.exec(gpos)
 
         def _filtered_mouse_event(event):
@@ -865,6 +862,247 @@ def _save_viewport(viewer, parent=None):
     # through viewer.open().
     source = getattr(viewer, "_source_name", None) or _viewer_source_name(viewer)
     _save_qimage(qimg, parent, default_name=source)
+
+
+def _slice_layer(viewer):
+    """The image layer whose plane "Save Slice As…" saves.
+
+    The selected layer if it is a single-channel image, otherwise the top
+    visible one; ``None`` if the viewer shows none.
+    """
+
+    def _usable(layer):
+        return (
+            layer is not None
+            and hasattr(layer, "contrast_limits")
+            and not getattr(layer, "rgb", False)
+            and getattr(layer, "visible", True)
+            and getattr(getattr(layer, "data", None), "ndim", 0) >= 2
+        )
+
+    try:
+        active = viewer.layers.selection.active
+    except AttributeError:
+        active = None
+    if _usable(active):
+        return active
+    try:
+        layers = list(viewer.layers)
+    except TypeError:
+        return None
+    for layer in reversed(layers):
+        if _usable(layer):
+            return layer
+    return None
+
+
+def _current_slice(viewer):
+    """The plane a 2D napari view shows, at the data's own pixels.
+
+    Parameters
+    ----------
+    viewer : napari.Viewer
+        The viewer.
+
+    Returns
+    -------
+    dict or None
+        ``None`` unless the view is 2D and shows an image layer. Otherwise:
+
+        - ``plane`` : 2D numpy array, rows and columns as on screen (the
+          vertical and horizontal displayed axes), one value per map pixel.
+        - ``apix`` : ``(column, row, sliced)`` pixel sizes in Å, from the
+          layer scale; ``sliced`` is the column size for a 2D image.
+        - ``label`` : e.g. ``"z128"`` (axis and 0-based index of the plane of
+          a 3D map), ``None`` for a 2D image.
+        - ``layer`` : the napari layer.
+    """
+    import numpy as np
+
+    try:
+        if int(viewer.dims.ndisplay) != 2:
+            return None
+        displayed = list(viewer.dims.displayed)
+        point = list(viewer.dims.point)
+    except (AttributeError, TypeError):
+        return None
+    layer = _slice_layer(viewer)
+    if layer is None or len(displayed) != 2:
+        return None
+
+    data = layer.data
+    if getattr(layer, "multiscale", False):
+        data = data[0]
+    ndim = int(data.ndim)
+    # A layer with fewer axes than the viewer lines up with its last axes.
+    offset = len(point) - ndim
+    rows, cols = displayed[0] - offset, displayed[1] - offset
+    if not (0 <= rows < ndim and 0 <= cols < ndim):
+        return None
+    scale = [float(s) for s in getattr(layer, "scale", [1.0] * ndim)]
+    translate = [float(t) for t in getattr(layer, "translate", [0.0] * ndim)]
+
+    key: list = [slice(None)] * ndim
+    sliced = []
+    for axis in range(ndim):
+        if axis in (rows, cols):
+            continue
+        step = scale[axis] or 1.0
+        idx = int(round((point[axis + offset] - translate[axis]) / step))
+        idx = min(max(idx, 0), int(data.shape[axis]) - 1)
+        key[axis] = idx
+        sliced.append((axis, idx))
+
+    plane = np.asarray(data[tuple(key)])
+    if plane.ndim != 2:
+        return None
+    if rows > cols:
+        # The displayed axes keep the data's order after indexing; napari
+        # shows the first displayed axis vertically.
+        plane = plane.T
+    plane = np.ascontiguousarray(plane)
+
+    label = None
+    sliced_apix = scale[cols]
+    if sliced:
+        axis, idx = sliced[-1]
+        sliced_apix = scale[axis]
+        letters = "ZYX" if ndim == 3 else None
+        name = letters[axis] if letters else f"axis{axis}_"
+        label = f"{name.lower()}{idx}"
+    return {
+        "plane": plane,
+        "apix": (scale[cols], scale[rows], sliced_apix),
+        "label": label,
+        "layer": layer,
+    }
+
+
+def _slice_display_image(plane, layer):
+    """Render a plane as on screen: contrast limits, gamma and colormap.
+
+    Parameters
+    ----------
+    plane : numpy.ndarray
+        2D data.
+    layer : napari.layers.Image
+        Gives ``contrast_limits``, ``gamma`` and ``colormap``.
+
+    Returns
+    -------
+    numpy.ndarray
+        ``uint8``: ``(h, w)`` grayscale for the gray colormap, otherwise
+        ``(h, w, 4)`` RGBA.
+    """
+    import numpy as np
+
+    lo, hi = (float(v) for v in layer.contrast_limits)
+    span = hi - lo if hi > lo else 1.0
+    norm = np.clip((plane.astype(np.float64) - lo) / span, 0.0, 1.0)
+    gamma = float(getattr(layer, "gamma", 1.0) or 1.0)
+    if gamma != 1.0:
+        norm = norm**gamma
+    colormap = getattr(layer, "colormap", None)
+    name = getattr(colormap, "name", "gray")
+    if name in ("gray", "grey") or not hasattr(colormap, "map"):
+        return np.round(norm * 255).astype(np.uint8)
+    rgba = np.asarray(colormap.map(norm.ravel()), dtype=np.float64)
+    rgba = rgba.reshape(norm.shape + (4,))
+    return np.round(np.clip(rgba, 0, 1) * 255).astype(np.uint8)
+
+
+def _write_slice(path, info) -> None:
+    """Write a plane from :func:`_current_slice` to ``path``.
+
+    ``.mrc``/``.map`` keep the values and the pixel size; ``.png``/``.tif``/
+    ``.tiff`` keep the pixels (one per map pixel) with the layer's contrast
+    and colormap applied.
+
+    Parameters
+    ----------
+    path : str or pathlib.Path
+        Output file; its suffix chooses the format.
+    info : dict
+        The result of :func:`_current_slice`.
+
+    Raises
+    ------
+    ValueError
+        For an unsupported suffix.
+    """
+    import numpy as np
+
+    path = Path(path)
+    ext = path.suffix.lower()
+    plane = info["plane"]
+    if ext in (".mrc", ".map", ".mrcs"):
+        import mrcfile
+        from mrcfile.utils import mode_from_dtype
+
+        try:
+            mode_from_dtype(plane.dtype)
+        except ValueError:
+            plane = plane.astype(np.float32)
+        with mrcfile.new(str(path), overwrite=True) as mrc:
+            mrc.set_data(np.ascontiguousarray(plane))
+            mrc.voxel_size = tuple(float(a) for a in info["apix"])
+        return
+    if ext in (".png", ".tif", ".tiff"):
+        from PySide6.QtGui import QImage
+
+        img = np.ascontiguousarray(_slice_display_image(plane, info["layer"]))
+        h, w = img.shape[:2]
+        if img.ndim == 2:
+            qimg = QImage(img.data, w, h, w, QImage.Format_Grayscale8)
+        else:
+            qimg = QImage(img.data, w, h, w * 4, QImage.Format_RGBA8888)
+        if not qimg.save(str(path)):
+            raise OSError(f"could not write {path}")
+        return
+    raise ValueError(f"unsupported slice format: {ext or path.name}")
+
+
+def _save_slice(viewer, parent=None):
+    """Save the plane the viewer shows, at the map's own size and pixel size.
+
+    Unlike :func:`_save_viewport` (a screenshot, sized by the window and the
+    zoom), the saved image has one pixel per map pixel: an MRC file keeps the
+    values and the pixel size, a PNG/TIFF the on-screen contrast.
+
+    Parameters
+    ----------
+    viewer : napari.Viewer
+        The viewer, in a 2D view.
+    parent : QWidget, optional
+        Parent for the dialogs.
+    """
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    info = _current_slice(viewer)
+    if info is None:
+        return
+    source = getattr(viewer, "_source_name", None) or _viewer_source_name(viewer)
+    stem = Path(source).stem if source else "slice"
+    if info["label"]:
+        stem = f"{stem}_{info['label']}"
+
+    dlg = QFileDialog(parent, "Save Slice")
+    dlg.setAcceptMode(QFileDialog.AcceptSave)
+    dlg.setNameFilter(
+        "MRC, values and pixel size (*.mrc);;"
+        "Image, displayed contrast (*.png *.tiff *.tif)"
+    )
+    dlg.setDefaultSuffix("mrc")
+    dlg.selectFile(stem + ".mrc")
+    if not dlg.exec():
+        return
+    selected = dlg.selectedFiles()
+    if not selected:
+        return
+    try:
+        _write_slice(selected[0], info)
+    except (OSError, ValueError) as exc:
+        QMessageBox.warning(parent, "Save Slice", str(exc))
 
 
 def _launch_chimerax(path: str) -> None:
