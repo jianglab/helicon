@@ -712,8 +712,8 @@ def _install_viewer_save_menu(viewer):
     viewbox's mouse events and **connect** new filtered wrappers that:
 
     * Block right-button events from reaching the camera (preventing zoom).
-    * Show a "Save Canvas As…" / "Save Slice As…" context menu on
-      right-click press.
+    * Show a "Save Canvas As…" / "Save Slice As…" / "Show Scale Bar"
+      context menu on right-click press.
     * Forward all other events to the original camera handler unchanged.
     """
     from unittest.mock import MagicMock
@@ -749,6 +749,10 @@ def _install_viewer_save_menu(viewer):
                 except Exception:
                     pass
 
+        from helicon.lib.gui.plane_export import scale_bar_enabled
+
+        _apply_napari_scale_bar(viewer, scale_bar_enabled())
+
         def _show_save_menu():
             gpos = canvas.native.cursor().pos()
             menu = QMenu()
@@ -756,6 +760,11 @@ def _install_viewer_save_menu(viewer):
             slice_action = menu.addAction("Save Slice As…", lambda: _save_slice(viewer))
             # Only a 2D view of an image layer shows one plane to save.
             slice_action.setEnabled(_current_slice(viewer) is not None)
+            menu.addSeparator()
+            bar_action = menu.addAction("Show Scale Bar")
+            bar_action.setCheckable(True)
+            bar_action.setChecked(scale_bar_enabled())
+            bar_action.toggled.connect(lambda on: _toggle_scale_bar(viewer, on))
             menu.exec(gpos)
 
         def _filtered_mouse_event(event):
@@ -1011,12 +1020,12 @@ def _slice_display_image(plane, layer):
     return np.round(np.clip(rgba, 0, 1) * 255).astype(np.uint8)
 
 
-def _write_slice(path, info) -> None:
+def _write_slice(path, info, scale_bar: bool = False) -> None:
     """Write a plane from :func:`_current_slice` to ``path``.
 
     ``.mrc``/``.map`` keep the values and the pixel size; ``.png``/``.tif``/
     ``.tiff`` keep the pixels (one per map pixel) with the layer's contrast
-    and colormap applied.
+    and colormap applied, and a scale bar if ``scale_bar``.
 
     Parameters
     ----------
@@ -1024,42 +1033,23 @@ def _write_slice(path, info) -> None:
         Output file; its suffix chooses the format.
     info : dict
         The result of :func:`_current_slice`.
+    scale_bar : bool, optional
+        Burn a scale bar into a PNG/TIFF image.
 
     Raises
     ------
     ValueError
         For an unsupported suffix.
     """
-    import numpy as np
+    from helicon.lib.gui.plane_export import uint8_to_qimage, write_plane
 
-    path = Path(path)
-    ext = path.suffix.lower()
-    plane = info["plane"]
-    if ext in (".mrc", ".map", ".mrcs"):
-        import mrcfile
-        from mrcfile.utils import mode_from_dtype
-
-        try:
-            mode_from_dtype(plane.dtype)
-        except ValueError:
-            plane = plane.astype(np.float32)
-        with mrcfile.new(str(path), overwrite=True) as mrc:
-            mrc.set_data(np.ascontiguousarray(plane))
-            mrc.voxel_size = tuple(float(a) for a in info["apix"])
-        return
-    if ext in (".png", ".tif", ".tiff"):
-        from PySide6.QtGui import QImage
-
-        img = np.ascontiguousarray(_slice_display_image(plane, info["layer"]))
-        h, w = img.shape[:2]
-        if img.ndim == 2:
-            qimg = QImage(img.data, w, h, w, QImage.Format_Grayscale8)
-        else:
-            qimg = QImage(img.data, w, h, w * 4, QImage.Format_RGBA8888)
-        if not qimg.save(str(path)):
-            raise OSError(f"could not write {path}")
-        return
-    raise ValueError(f"unsupported slice format: {ext or path.name}")
+    write_plane(
+        path,
+        info["plane"],
+        info["apix"],
+        lambda plane: uint8_to_qimage(_slice_display_image(plane, info["layer"])),
+        scale_bar=scale_bar,
+    )
 
 
 def _save_slice(viewer, parent=None):
@@ -1067,7 +1057,8 @@ def _save_slice(viewer, parent=None):
 
     Unlike :func:`_save_viewport` (a screenshot, sized by the window and the
     zoom), the saved image has one pixel per map pixel: an MRC file keeps the
-    values and the pixel size, a PNG/TIFF the on-screen contrast.
+    values and the pixel size, a PNG/TIFF the on-screen contrast (with a
+    scale bar while scale bars are shown).
 
     Parameters
     ----------
@@ -1076,7 +1067,7 @@ def _save_slice(viewer, parent=None):
     parent : QWidget, optional
         Parent for the dialogs.
     """
-    from PySide6.QtWidgets import QFileDialog, QMessageBox
+    from helicon.lib.gui.plane_export import save_plane_interactively, uint8_to_qimage
 
     info = _current_slice(viewer)
     if info is None:
@@ -1085,24 +1076,40 @@ def _save_slice(viewer, parent=None):
     stem = Path(source).stem if source else "slice"
     if info["label"]:
         stem = f"{stem}_{info['label']}"
-
-    dlg = QFileDialog(parent, "Save Slice")
-    dlg.setAcceptMode(QFileDialog.AcceptSave)
-    dlg.setNameFilter(
-        "MRC, values and pixel size (*.mrc);;"
-        "Image, displayed contrast (*.png *.tiff *.tif)"
+    save_plane_interactively(
+        parent,
+        "Save Slice",
+        stem,
+        info["plane"],
+        info["apix"],
+        lambda plane: uint8_to_qimage(_slice_display_image(plane, info["layer"])),
     )
-    dlg.setDefaultSuffix("mrc")
-    dlg.selectFile(stem + ".mrc")
-    if not dlg.exec():
-        return
-    selected = dlg.selectedFiles()
-    if not selected:
+
+
+def _apply_napari_scale_bar(viewer, on: bool) -> None:
+    """Show or hide napari's own scale bar, in Å (the layers are scaled in Å)."""
+    try:
+        bar = viewer.scale_bar
+    except AttributeError:
         return
     try:
-        _write_slice(selected[0], info)
-    except (OSError, ValueError) as exc:
-        QMessageBox.warning(parent, "Save Slice", str(exc))
+        bar.visible = bool(on)
+    except Exception:
+        return
+    if on:
+        try:
+            bar.unit = "angstrom"
+        except Exception:
+            # an old napari without units: the length is still in Å
+            pass
+
+
+def _toggle_scale_bar(viewer, on: bool) -> None:
+    """Remember the scale bar setting and show it in ``viewer``."""
+    from helicon.lib.gui.plane_export import set_scale_bar_enabled
+
+    set_scale_bar_enabled(on)
+    _apply_napari_scale_bar(viewer, on)
 
 
 def _launch_chimerax(path: str) -> None:

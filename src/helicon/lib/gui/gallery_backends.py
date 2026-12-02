@@ -70,6 +70,8 @@ class BaseGallery:
         # text shown when the mouse rests on an image, one per image (optional)
         self._tooltips: list[str] | None = None
         self._read_fn: Callable[[int], np.ndarray] | None = None
+        # the images at their own size, when the tiles are padded (optional)
+        self._native_fn: Callable[[int], np.ndarray] | None = None
 
     def open(self, reuse_window: Any | None = None, tracker=None) -> Any | None:
         """Open the gallery window, optionally reusing an existing one.
@@ -110,6 +112,7 @@ class BaseGallery:
             source_name=Path(self.star_path).name,
         )
         widget.set_tooltips(self._tooltips)
+        widget.set_pixel_size(self._apix, native_fn=self._native_fn)
 
         from helicon.commands.display import _wrap_gallery_with_panel
 
@@ -361,6 +364,8 @@ class ProjectionGallery(BaseGallery):
     def _set_projections(self, projections: list[np.ndarray], apix: float) -> None:
         size = max(max(p.shape) for p in projections)
         self._frames = [_pad_to_shape(p, (size, size)) for p in projections]
+        # "Save Image As…" saves a projection without the padding
+        self._native_fn = list(projections).__getitem__
         self._n = len(self._frames)
         self._img_h = self._img_w = size
         self._apix = apix

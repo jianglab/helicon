@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 import math
+from pathlib import Path
 
 import numpy as np
 
@@ -950,6 +951,15 @@ class ImageGalleryWidget(QWidget):
         self._adjust_scope = "all"
         self._selected_idx: int | None = None
 
+        # Pixel size (Å) of the images, when known (set_pixel_size): it gives
+        # the scale bars and the header of a saved MRC file.
+        self._apix: float | None = None
+        # The images at their own size, when the tiles are padded copies.
+        self._native_fn = None
+        from helicon.lib.gui.plane_export import scale_bar_enabled
+
+        self._show_scale_bar = scale_bar_enabled()
+
     def _apply_display_theme(self) -> None:
         """Apply the current theme to the thumbnail canvas."""
         colors = _gallery_theme_colors()
@@ -1045,8 +1055,83 @@ class ImageGalleryWidget(QWidget):
         self._thumb_cache.clear()
         self._scroll_y = 0
         self._selected_idx = None
+        # the pixel size and native images belong to the old data
+        self._apix = None
+        self._native_fn = None
 
         self.update()
+
+    def set_pixel_size(self, apix: float | None, native_fn=None) -> None:
+        """Set the pixel size of the images, and their own-size source.
+
+        Parameters
+        ----------
+        apix : float or None
+            Pixel size in Å; None (or not positive) when unknown, which
+            leaves out the scale bars.
+        native_fn : callable, optional
+            ``native_fn(i) -> numpy.ndarray``: image ``i`` at its own size,
+            for galleries whose tiles are padded to a common size. "Save
+            Image As…" saves what ``read_fn`` gives when it is not set.
+        """
+        self._apix = float(apix) if apix and float(apix) > 0 else None
+        self._native_fn = native_fn
+        self.update()
+
+    def set_show_scale_bar(self, on: bool) -> None:
+        """Show or hide the scale bars on the tiles, and remember it."""
+        from helicon.lib.gui.plane_export import set_scale_bar_enabled
+
+        self._show_scale_bar = bool(on)
+        set_scale_bar_enabled(on)
+        self.update()
+
+    def native_image(self, i: int) -> np.ndarray:
+        """Image ``i`` at its own size (without the padding of its tile)."""
+        if self._native_fn is not None:
+            return np.asarray(self._native_fn(i))
+        return np.asarray(self._frame(i))
+
+    def _display_qimage(self, i: int, frame: np.ndarray) -> QImage:
+        """``frame`` (image ``i``) rendered with the contrast of its tile."""
+        if self._adjust_scope == "selected" and i != self._selected_idx:
+            pixmap = self._to_thumb(frame, brightness=0.0, contrast=1.0, gamma=1.0)
+        else:
+            pixmap = self._to_thumb(frame)
+        return pixmap.toImage()
+
+    def _image_label(self, i: int) -> str:
+        if self._labels and i < len(self._labels) and self._labels[i]:
+            return self._labels[i].split("\n")[0]
+        return str(i)
+
+    def save_image(self, i: int) -> str | None:
+        """Ask for a file and save image ``i`` at its own size.
+
+        MRC keeps the values and the pixel size; PNG/TIFF the tile's contrast,
+        with a scale bar while scale bars are shown.
+
+        Returns
+        -------
+        str or None
+            The file written, or None.
+        """
+        from helicon.lib.gui.plane_export import safe_stem, save_plane_interactively
+
+        if not (0 <= i < self._n):
+            return None
+        frame = self.native_image(i)
+        source = Path(self._source_name).stem if self._source_name else "image"
+        stem = f"{source}_{safe_stem(self._image_label(i))}"
+        return save_plane_interactively(
+            self,
+            "Save Image",
+            stem,
+            frame,
+            self._apix,
+            lambda plane: self._display_qimage(i, plane),
+            scale_bar=self._show_scale_bar,
+        )
 
     def set_tooltips(self, tooltips: list[str] | None) -> None:
         """Set the text shown when the mouse rests on an image.
@@ -1349,6 +1434,10 @@ class ImageGalleryWidget(QWidget):
                 thumb = self._thumb_cache[i]
                 painter.drawPixmap(tx, ty, draw_w, draw_h, thumb)
                 self._coords[i] = QRect(tx, ty, draw_w, draw_h)
+                if self._show_scale_bar and self._apix and draw_w > 0:
+                    self._paint_tile_scale_bar(
+                        painter, QRect(tx, ty, draw_w, draw_h), i
+                    )
 
                 if self._show_labels:
                     text = (
@@ -1413,11 +1502,41 @@ class ImageGalleryWidget(QWidget):
         """Ignore right-click so it drives zoom instead of a context menu."""
         event.ignore()
 
+    def _paint_tile_scale_bar(self, painter, rect: QRect, i: int) -> None:
+        """Draw the scale bar of tile ``i``, drawn in ``rect``."""
+        from helicon.lib.gui.plane_export import (
+            nice_scale_bar_length,
+            paint_scale_bar,
+        )
+
+        width_px = self._img_w
+        if self._native_fn is not None:
+            # padded tiles: the bar length follows the saved (unpadded)
+            # image, so the tile and the saved file show the same bar
+            try:
+                width_px = int(np.shape(self._native_fn(i))[-1])
+            except Exception:
+                width_px = self._img_w
+        length = nice_scale_bar_length(width_px * self._apix)
+        apix_on_screen = self._apix * self._img_w / rect.width()
+        paint_scale_bar(painter, rect, apix_on_screen, length)
+
     def _show_save_menu(self, pos):
         from PySide6.QtWidgets import QMenu
 
         menu = QMenu(self)
         menu.addAction("Save Canvas As…", self._save_as)
+        idx = self._index_at(pos)
+        if idx is not None:
+            label = self._image_label(idx)
+            menu.addAction(f"Save “{label}” As…", lambda: self.save_image(idx))
+        menu.addSeparator()
+        bar_action = menu.addAction("Show Scale Bar")
+        bar_action.setCheckable(True)
+        bar_action.setChecked(self._show_scale_bar)
+        # no pixel size, no scale bar
+        bar_action.setEnabled(self._apix is not None)
+        bar_action.toggled.connect(self.set_show_scale_bar)
         menu.exec(self.mapToGlobal(pos))
 
     def _save_as(self):
