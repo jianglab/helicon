@@ -9,6 +9,7 @@ intact.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from helicon.lib.exceptions import HeliconDependencyError
@@ -699,87 +700,175 @@ def _render_qimage_vector(qimage, path, fmt):
     painter.end()
 
 
+class _RightClickMenu:
+    """Share the right mouse button between a context menu and napari.
+
+    A right *click* (released within ``DRAG_PX`` of where it was pressed)
+    opens the menu; a right *drag* zooms as napari does and opens no menu; a
+    right *double-click* does nothing (napari would zoom in on it, and the
+    first click of it has already asked for the menu).
+
+    The menu opens on the release, not the press: a menu opened on the press
+    takes the release, so vispy never sees the button come up, still thinks
+    it held, and zooms on every later mouse move.
+
+    :meth:`handle` takes the canvas widget's mouse events (see
+    :func:`_install_viewer_save_menu`, which feeds it from a Qt event filter)
+    and says which to keep from napari.
+
+    Parameters
+    ----------
+    show_menu : callable
+        Called (with no argument) to open the menu, after a right click.
+    """
+
+    #: Movement (widget pixels) that turns a right click into a drag.
+    DRAG_PX = 5
+
+    def __init__(self, show_menu):
+        self._show_menu = show_menu
+        self._press_pos = None
+        self._dragging = False
+        self._swallow_release = False
+
+    def handle(self, kind: str, pos, right: bool, right_held: bool) -> bool:
+        """React to one mouse event of the canvas.
+
+        Parameters
+        ----------
+        kind : str
+            ``"press"``, ``"double_click"``, ``"move"`` or ``"release"``.
+        pos : tuple of float
+            Mouse position in the widget.
+        right : bool
+            The event is about the right button (press, double-click,
+            release).
+        right_held : bool
+            The right button is down (move).
+
+        Returns
+        -------
+        bool
+            True to keep the event from napari.
+        """
+        if kind == "press" and right:
+            self._press_pos = pos
+            self._dragging = False
+            # napari gets the press, so that a drag can zoom
+            return False
+        if kind == "double_click" and right:
+            # Qt sends this in place of the second press: no zoom, and no
+            # second menu (the first click asked for one)
+            self._press_pos = None
+            self._swallow_release = True
+            return True
+        if kind == "move" and right_held and self._press_pos is not None:
+            if not self._dragging:
+                dx = pos[0] - self._press_pos[0]
+                dy = pos[1] - self._press_pos[1]
+                self._dragging = math.hypot(dx, dy) > self.DRAG_PX
+            # a click being made: no zoom from the hand's jitter
+            return not self._dragging
+        if kind == "release" and right:
+            if self._swallow_release:
+                self._swallow_release = False
+                return True
+            clicked = self._press_pos is not None and not self._dragging
+            self._press_pos = None
+            self._dragging = False
+            if clicked:
+                self._show_menu()
+            # napari gets the release, so it knows the button is up
+            return False
+        return False
+
+
+def _show_viewer_menu(viewer) -> None:
+    """Open the right-click menu of the napari canvas at the mouse."""
+    from PySide6.QtGui import QCursor
+    from PySide6.QtWidgets import QMenu
+
+    from helicon.lib.gui.plane_export import scale_bar_enabled
+
+    menu = QMenu()
+    menu.addAction("Save Canvas As…", lambda: _save_viewport(viewer))
+    slice_action = menu.addAction("Save Slice As…", lambda: _save_slice(viewer))
+    # Only a 2D view of an image layer shows one plane to save.
+    slice_action.setEnabled(_current_slice(viewer) is not None)
+    menu.addSeparator()
+    bar_action = menu.addAction("Show Scale Bar")
+    bar_action.setCheckable(True)
+    bar_action.setChecked(scale_bar_enabled())
+    bar_action.toggled.connect(lambda on: _toggle_scale_bar(viewer, on))
+    menu.exec(QCursor.pos())
+
+
+def _make_right_click_filter(show_menu, parent):
+    """A Qt event filter feeding a canvas's mouse events to a
+    :class:`_RightClickMenu`; ``show_menu`` runs after the release is handled."""
+    from PySide6.QtCore import QEvent, QObject, Qt, QTimer
+
+    kinds = {
+        QEvent.MouseButtonPress: "press",
+        QEvent.MouseButtonDblClick: "double_click",
+        QEvent.MouseMove: "move",
+        QEvent.MouseButtonRelease: "release",
+    }
+
+    class _RightClickFilter(QObject):
+        def __init__(self, parent):
+            super().__init__(parent)
+            self.menu = _RightClickMenu(lambda: QTimer.singleShot(0, show_menu))
+
+        def eventFilter(self, obj, event):
+            kind = kinds.get(event.type())
+            if kind is None:
+                return False
+            p = event.position()
+            return self.menu.handle(
+                kind,
+                (p.x(), p.y()),
+                event.button() == Qt.MouseButton.RightButton,
+                bool(event.buttons() & Qt.MouseButton.RightButton),
+            )
+
+    return _RightClickFilter(parent)
+
+
 def _install_viewer_save_menu(viewer):
-    """Register a right-click save menu on the napari canvas.
+    """Register the right-click menu on the napari canvas.
 
-    napari's vispy canvas consumes mouse events at the vispy level before Qt
-    event filters ever see them.  The camera's ``viewbox_mouse_event`` is
-    connected as a **bound method** in ``EventEmitter._callbacks``, so
-    patching the class or instance method *after* connection has no effect —
-    the original function pointer is frozen at connect time.
+    The menu ("Save Canvas As…", "Save Slice As…", "Show Scale Bar") opens on
+    a right click; a right drag still zooms; a right double-click does not
+    zoom (see :class:`_RightClickMenu`).
 
-    The fix is to **disconnect** the camera's original callbacks from the
-    viewbox's mouse events and **connect** new filtered wrappers that:
-
-    * Block right-button events from reaching the camera (preventing zoom).
-    * Show a "Save Canvas As…" / "Save Slice As…" / "Show Scale Bar"
-      context menu on right-click press.
-    * Forward all other events to the original camera handler unchanged.
+    The canvas widget gets a Qt event filter, which sees the mouse events
+    before vispy and napari do. It works on the widget, not on napari's
+    camera, which napari replaces when the view switches between 2D and 3D,
+    and it sees the double-clicks, which napari zooms on (its
+    ``double_click_to_zoom``) without the camera.
     """
     from unittest.mock import MagicMock
 
-    from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QMenu
+    from PySide6.QtCore import QObject
 
     try:
         if isinstance(viewer.window, MagicMock):
             return
+        if getattr(viewer, "_right_click_filter", None) is not None:
+            return  # one menu per viewer
         qv = viewer.window._qt_viewer
-        canvas = getattr(qv, "canvas", None)
-        if canvas is None:
+        native = getattr(getattr(qv, "canvas", None), "native", None)
+        if not isinstance(native, QObject):
             return
-
-        view = getattr(canvas, "view", None)
-        if view is None:
-            return
-        camera = getattr(view, "camera", None)
-        if camera is None:
-            return
-
-        original_handler = getattr(camera, "viewbox_mouse_event", None)
-        if original_handler is None:
-            return
-
-        _mouse_names = ("mouse_press", "mouse_move", "mouse_release")
-        for name in _mouse_names:
-            emitter = getattr(view.events, name, None)
-            if emitter is not None:
-                try:
-                    emitter.disconnect(original_handler)
-                except Exception:
-                    pass
 
         from helicon.lib.gui.plane_export import scale_bar_enabled
 
         _apply_napari_scale_bar(viewer, scale_bar_enabled())
 
-        def _show_save_menu():
-            gpos = canvas.native.cursor().pos()
-            menu = QMenu()
-            menu.addAction("Save Canvas As…", lambda: _save_viewport(viewer))
-            slice_action = menu.addAction("Save Slice As…", lambda: _save_slice(viewer))
-            # Only a 2D view of an image layer shows one plane to save.
-            slice_action.setEnabled(_current_slice(viewer) is not None)
-            menu.addSeparator()
-            bar_action = menu.addAction("Show Scale Bar")
-            bar_action.setCheckable(True)
-            bar_action.setChecked(scale_bar_enabled())
-            bar_action.toggled.connect(lambda on: _toggle_scale_bar(viewer, on))
-            menu.exec(gpos)
-
-        def _filtered_mouse_event(event):
-            etype = getattr(event, "type", None)
-
-            if etype == "mouse_press" and getattr(event, "button", None) == 2:
-                QTimer.singleShot(0, _show_save_menu)
-
-            original_handler(event)
-
-        for name in _mouse_names:
-            emitter = getattr(view.events, name, None)
-            if emitter is not None:
-                emitter.connect(_filtered_mouse_event)
-
+        flt = _make_right_click_filter(lambda: _show_viewer_menu(viewer), native)
+        native.installEventFilter(flt)
+        viewer._right_click_filter = flt
     except Exception:
         pass
 

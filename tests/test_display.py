@@ -4098,29 +4098,16 @@ class TestRenderQimageVector:
 
 
 class TestInstallViewerSaveMenu:
-    def test_installs_right_click_filter(self, qapp):
-        from PySide6.QtWidgets import QWidget
+    # what the right button does: tests/test_display_save_slice.py
 
-        class FakeWindow(QWidget):
-            pass
+    def test_no_canvas_widget_installs_nothing(self, qapp):
+        from types import SimpleNamespace
 
-        mock_view = MagicMock()
-        mock_camera = MagicMock()
-        mock_camera.viewbox_mouse_event = MagicMock()
-        mock_view.camera = mock_camera
-
-        qv = MagicMock()
-        qv.canvas.view = mock_view
-
-        mock_viewer = MagicMock()
-        mock_viewer.window = FakeWindow()
-        mock_viewer.window._qt_viewer = qv
-        display._install_viewer_save_menu(mock_viewer)
-
-        for name in ("mouse_press", "mouse_move", "mouse_release"):
-            emitter = getattr(mock_view.events, name)
-            emitter.disconnect.assert_called_once_with(mock_camera.viewbox_mouse_event)
-            emitter.connect.assert_called()
+        viewer = SimpleNamespace(
+            window=SimpleNamespace(_qt_viewer=SimpleNamespace(canvas=None))
+        )
+        display._install_viewer_save_menu(viewer)
+        assert getattr(viewer, "_right_click_filter", None) is None
 
     def test_returns_early_on_bad_viewer(self, qapp):
         mock_viewer = MagicMock()

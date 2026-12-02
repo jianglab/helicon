@@ -6,8 +6,9 @@ from unittest.mock import patch
 import mrcfile
 import numpy as np
 import pytest
-from PySide6.QtGui import QImage
-from PySide6.QtWidgets import QApplication, QFileDialog
+from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtGui import QImage, QMouseEvent
+from PySide6.QtWidgets import QApplication, QFileDialog, QWidget
 
 from helicon.lib.gui import viewer as gv
 
@@ -185,6 +186,129 @@ class TestWriteSlice:
         viewer = make_viewer([make_layer(image)], order=(0, 1))
         with pytest.raises(ValueError):
             gv._write_slice(tmp_path / "slice.jpg2", gv._current_slice(viewer))
+
+
+class RecordingCanvas(QWidget):
+    """Stands in for napari's canvas widget: logs the mouse events it gets."""
+
+    def __init__(self):
+        super().__init__()
+        self.got = []
+
+    def mousePressEvent(self, event):
+        self.got.append(("press", event.button()))
+
+    def mouseDoubleClickEvent(self, event):
+        self.got.append(("double_click", event.button()))
+
+    def mouseMoveEvent(self, event):
+        self.got.append(("move", int(event.position().x())))
+
+    def mouseReleaseEvent(self, event):
+        self.got.append(("release", event.button()))
+
+
+RIGHT, LEFT, NONE = Qt.RightButton, Qt.LeftButton, Qt.NoButton
+
+
+@pytest.fixture
+def canvas(qapp):
+    """A canvas with the right-click menu installed; ``menus`` counts menus."""
+    widget = RecordingCanvas()
+    viewer = SimpleNamespace(
+        window=SimpleNamespace(
+            _qt_viewer=SimpleNamespace(canvas=SimpleNamespace(native=widget))
+        )
+    )
+    menus = []
+    with patch.object(gv, "_show_viewer_menu", lambda v: menus.append(v)):
+        gv._install_viewer_save_menu(viewer)
+        widget.menus = menus
+        widget.viewer = viewer
+        yield widget
+
+
+def send(widget, kind, x, button=NONE, held=NONE):
+    """Send a mouse event at (x, 10) and let queued calls (the menu) run."""
+    types = {
+        "press": QEvent.MouseButtonPress,
+        "double_click": QEvent.MouseButtonDblClick,
+        "move": QEvent.MouseMove,
+        "release": QEvent.MouseButtonRelease,
+    }
+    pos = QPointF(x, 10)
+    event = QMouseEvent(types[kind], pos, pos, button, held, Qt.NoModifier)
+    QApplication.sendEvent(widget, event)
+    QApplication.processEvents()
+
+
+class TestRightClickMenu:
+    """A right click opens the menu; a right drag zooms; a right double-click
+    does neither a zoom nor a second menu."""
+
+    def test_click_opens_the_menu_after_napari_sees_the_release(self, canvas):
+        send(canvas, "press", 10, RIGHT, RIGHT)
+        send(canvas, "move", 12, held=RIGHT)  # hand jitter
+        assert canvas.menus == []  # not on the press
+        send(canvas, "release", 12, RIGHT)
+        assert len(canvas.menus) == 1
+        # the jitter does not reach napari (no zoom); press and release do
+        assert canvas.got == [("press", RIGHT), ("release", RIGHT)]
+
+    def test_double_click_neither_zooms_nor_opens_a_second_menu(self, canvas):
+        # Qt's order for a double-click
+        send(canvas, "press", 10, RIGHT, RIGHT)
+        send(canvas, "release", 10, RIGHT)
+        send(canvas, "double_click", 10, RIGHT, RIGHT)
+        send(canvas, "release", 10, RIGHT)
+        assert len(canvas.menus) == 1
+        assert ("double_click", RIGHT) not in canvas.got
+        assert canvas.got == [("press", RIGHT), ("release", RIGHT)]
+
+    def test_drag_zooms_and_opens_no_menu(self, canvas):
+        send(canvas, "press", 10, RIGHT, RIGHT)
+        send(canvas, "move", 13, held=RIGHT)
+        send(canvas, "move", 30, held=RIGHT)
+        send(canvas, "move", 40, held=RIGHT)
+        send(canvas, "release", 40, RIGHT)
+        assert canvas.menus == []
+        assert ("move", 30) in canvas.got and ("move", 40) in canvas.got
+        assert ("move", 13) not in canvas.got
+
+    def test_left_button_events_all_reach_napari(self, canvas):
+        send(canvas, "press", 0, LEFT, LEFT)
+        send(canvas, "move", 1, held=LEFT)
+        send(canvas, "release", 1, LEFT)
+        send(canvas, "double_click", 1, LEFT, LEFT)
+        assert canvas.got == [
+            ("press", LEFT),
+            ("move", 1),
+            ("release", LEFT),
+            ("double_click", LEFT),
+        ]
+        assert canvas.menus == []
+
+    def test_a_click_after_a_double_click_opens_the_menu(self, canvas):
+        for kind, button in (
+            ("press", RIGHT),
+            ("release", RIGHT),
+            ("double_click", RIGHT),
+            ("release", RIGHT),
+        ):
+            send(canvas, kind, 10, button, button if kind != "release" else NONE)
+        send(canvas, "press", 10, RIGHT, RIGHT)
+        send(canvas, "release", 10, RIGHT)
+        assert len(canvas.menus) == 2
+
+    def test_release_without_a_press_opens_no_menu(self, canvas):
+        send(canvas, "release", 5, RIGHT)
+        assert canvas.menus == []
+
+    def test_installed_once_per_viewer(self, canvas):
+        gv._install_viewer_save_menu(canvas.viewer)
+        send(canvas, "press", 10, RIGHT, RIGHT)
+        send(canvas, "release", 10, RIGHT)
+        assert len(canvas.menus) == 1
 
 
 class TestSaveSlice:
