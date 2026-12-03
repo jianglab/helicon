@@ -74,3 +74,33 @@ class TestFilamentStraighten:
         out = hill.filament_straighten(image, tck, 5, 0.0, 59.0)
         assert np.isfinite(out).all()
         assert out.max() > 0.0
+
+
+class TestFilamentRadii:
+    """The radius of the bulk of the density and the outer edge, over several images."""
+
+    APIX = 2.0
+
+    def test_the_outer_edge_is_beyond_the_radius_and_at_the_filament_edge(self):
+        radius, outer = hill.filament_radii([_filament(20)], self.APIX)
+        assert 20 * self.APIX <= outer <= 24 * self.APIX
+        assert 0.4 * 20 * self.APIX < radius < outer
+
+    def test_it_is_the_median_over_the_images(self):
+        one = hill.filament_radii([_filament(20, seed=6)], self.APIX)
+        # one image of another size does not move the median of three
+        three = hill.filament_radii(
+            [_filament(20, seed=6), _filament(32, seed=7), _filament(20, seed=6)],
+            self.APIX,
+        )
+        assert three == one
+
+    def test_neither_is_wider_than_the_box(self):
+        radius, outer = hill.filament_radii([_filament(60, n=96)], self.APIX)
+        assert radius <= outer <= 48 * self.APIX
+
+    def test_it_refuses_nothing(self):
+        import pytest
+
+        with pytest.raises(ValueError, match="no images"):
+            hill.filament_radii([], self.APIX)

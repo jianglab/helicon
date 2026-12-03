@@ -2045,6 +2045,7 @@ def hill_tab_server(input, output, session):
     def _clear_avg_ps_pd_main_in_df():
         _active_orig[0] = None
         avg_ps_pd_main_in_df.set({})
+        _radii_of_image.clear()
 
     # ── Multi-selection: the controls follow the image clicked in the gallery ─
     def _show_transformed(img, params):
@@ -2653,7 +2654,7 @@ def hill_tab_server(input, output, session):
     _symmetry_steps = {"done": 0, "total": 0}
 
     @reactive.extended_task
-    async def _symmetry_search(images, apix, radius, cutoff_res, twists, rises):
+    async def _symmetry_search(images, apix, radius, outer, cutoff_res, twists, rises):
         import asyncio
 
         from ..lib import layerline_index
@@ -2678,6 +2679,7 @@ def hill_tab_server(input, output, session):
                 top=40,  # the table shows 8, and the alternatives of the best
                 progress=progress,
                 return_spectra=True,
+                outer_radius=outer,
             )
             return dict(
                 found=found,
@@ -2771,12 +2773,17 @@ def hill_tab_server(input, output, session):
             )
             return
         radius = input.hill_diameter() / 2
+        # where the orders can start: the outer edge measured on the images, not
+        # the diameter, which is that of the bulk of the density
+        outer = _filament_radii()[1] if data_2d_transformed() is not None else None
         cutoff = max(input.hill_cutoff_res_x(), 2.0 * apix)
         symmetry_candidates.set([])
         symmetry_result.set(None)
         searching = (
             f"Searching {len(images)} image{'s' if len(images) > 1 else ''} "
-            f"(radius {radius:.0f} Å, resolution limit {cutoff:.1f} Å, "
+            f"(radius {radius:.0f} Å"
+            + (f", outer edge {outer:.0f} Å" if outer else "")
+            + f", resolution limit {cutoff:.1f} Å, "
             f"twist {twists[0]:g}-{twists[1]:g}°, rise {rises[0]:g}-{rises[1]:g} Å) ..."
         )
         symmetry_message.set(searching)
@@ -2785,7 +2792,7 @@ def hill_tab_server(input, output, session):
             helicon.shiny.push_output_ui(
                 "hill_symmetry_message", _symmetry_message_ui(searching)
             )
-        _symmetry_search(images, apix, radius, cutoff, twists, rises)
+        _symmetry_search(images, apix, radius, outer, cutoff, twists, rises)
 
     @reactive.effect
     def _symmetry_search_finished():
@@ -2932,15 +2939,55 @@ def hill_tab_server(input, output, session):
         req(data_2d_transformed() is not None)
         if input.hill_inhibit_update():
             return
-        radius_auto, _ = hill.estimate_radial_range(
-            data_2d_transformed(), thresh_ratio=0.1
-        )
+        radius, _ = _filament_radii()
         width = data_2d_transformed().shape[1] * input.hill_apix()
         ui.update_slider(
             "hill_diameter",
-            value=round(min(radius_auto * input.hill_apix() * 2, width), 2),
+            value=round(min(2 * radius, width), 2),
             max=round(width, 1),
         )
+
+    # (image index, its transform) -> (radius, outer edge), A: the images selected
+    # besides the one shown are measured once for each transform they are given
+    _radii_of_image = {}
+
+    def _filament_radii():
+        """The radius and the outer edge of the filament, A, as the search takes them.
+
+        The medians over the selected images, each as it is shown (transformed and
+        masked as set for it): the radius of one class average can be far from that
+        of another of the same filament. The image shown is measured as it is now.
+
+        Returns
+        -------
+        radius : float
+            :func:`hill_compute.filament_radii`: HILL's diameter halved.
+        outer : float
+            Where the profile falls to a tenth of its height.
+        """
+        apix = input.hill_apix()
+        shown = hill.filament_radii([data_2d_transformed()], apix)
+        valid = _selected_indices()
+        active = _active_orig[0]
+        if stitched_labels() is not None or len(valid) < 2 or active not in valid:
+            return shown
+        records = avg_ps_pd_main_in_df()
+        all_imgs = data_all_2d()
+        if len(_radii_of_image) > 4096:
+            _radii_of_image.clear()
+        radii = [shown]
+        for i in valid:
+            record = records.get(i)
+            if i == active or not record:
+                continue
+            key = (i, tuple(sorted(record.items())))
+            if key not in _radii_of_image:
+                _radii_of_image[key] = hill.filament_radii(
+                    [_transformed(all_imgs[i], record)], record.get("apix", apix)
+                )
+            radii.append(_radii_of_image[key])
+        radius, outer = np.median(np.asarray(radii), axis=0)
+        return float(radius), float(outer)
 
     @reactive.effect
     def _mask_slider_range():

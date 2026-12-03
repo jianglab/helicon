@@ -130,8 +130,10 @@ cannot tell t from −t, so a larger twist is a helix already tried. The table g
 - scores each candidate by how well its predicted layer lines fit the power spectrum, times how well the
   phase differences across the meridian agree with the even or odd Bessel orders it predicts. Each line is
   read from where its lowest order can start to where an order of the other parity can: beyond, orders of
-  both parities mix (n and n ± 11 on every line of a flagellar filament) and the phases say nothing. The images
-  are taken as HILL centred them, as in the PD plot;
+  both parities mix (n and n ± 11 on every line of a flagellar filament) and the phases say nothing. Where an
+  order can start is set by the outer edge of the filament, measured on the images (where their profile across
+  the filament falls to a tenth of its height; the median over the selected images, as they are shown), and
+  given with the radius when the search starts. The images are taken as HILL centred them, as in the PD plot;
 - lowers the score of a candidate that predicts layer lines where the transform has none;
 - among the candidates with the same line heights, reads the Bessel order of each strong layer line from where
   it starts away from the meridian. This depends on the *Tube/filament diameter (Å)*.
@@ -177,7 +179,7 @@ each, checked against the csym, twist and rise set above (click a candidate, or 
 - *PD°* and *Clear*: the phase difference across the meridian where the line starts (0° for an even order,
   180° for an odd one) and how clearly the images show it (0 to 1);
 - *Starts* and *n ≤*: where the line starts away from the meridian (1/Å), and the highest lowest order that
-  allows at the diameter.
+  allows at the outer edge of the filament.
 
 A candidate with ✗ on strong lines is wrong, whatever its score; one with ✓ and ? only is consistent with
 what the images show.
@@ -207,9 +209,12 @@ which the image is masked out (0: no mask), and *Tube/filament diameter (Å)* (o
 the filament is a parameter of the indexing: it decides where each layer line starts away from the
 meridian, and so the Bessel orders of the drawn layer lines and the results of *Suggest csym, twist and
 rise*. Do not use the diameter measured at the edge of the filament or at a peak of the radial profile.
-HILL estimates it from each image: it sums the image along the filament, keeps what stands above a tenth
+HILL estimates it from the images: it sums each image along the filament, keeps what stands above a tenth
 of the height of that profile, fits to it a model of a core and a shell, and takes twice the centre of mass
-of the model's density along the radius. The estimate is made again whenever the transformed image changes,
+of the model's density along the radius. This is about half the width of the filament (its outer radius,
+doubled), the scale at which the layer lines start. With several images selected, the estimate is the median
+over them, each as it is shown: the estimates of class averages of one filament can differ by half (43 to 74 Å
+for 16 classes of a flagellar filament). The estimate is made again whenever the transformed image changes,
 unless *Inhibit automatic update* (*Parameters*, *Image alignment*) is on. Use that estimate, unless the
 Bessel orders are unclear; to type a value, double-click the number of the slider.
 

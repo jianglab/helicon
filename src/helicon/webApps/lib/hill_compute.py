@@ -798,6 +798,51 @@ def estimate_radial_range(data, thresh_ratio=0.1):
     return _radial_range_of_profile(profile.tobytes(), float(thresh_ratio))
 
 
+def filament_radii(images, apix, thresh_ratio=0.1):
+    """The radius and the outer edge of a filament, the medians over its images.
+
+    The radius is that of :func:`estimate_radial_range`, HILL's diameter halved: the
+    mass-weighted mean radius of a core + shell fit, about where the bulk of the
+    density is. The outer edge is where the axial profile falls to ``thresh_ratio``
+    of its height, 1.35 to 2.8 times the radius on the cases tested. The radius of
+    one image can be far from that of another (43 to 74 A over 16 class averages of
+    one flagellum), so the median is taken.
+
+    Parameters
+    ----------
+    images : sequence of numpy.ndarray
+        2D images, each upright (the filament along the rows) and centred, as HILL
+        shows them.
+    apix : float
+        Pixel size, A.
+    thresh_ratio : float, optional
+        The fraction of the profile's height that counts as the edge. Defaults to
+        0.1.
+
+    Returns
+    -------
+    radius : float
+        A, no more than half the width of the images.
+    outer : float
+        A, as ``radius``.
+
+    Raises
+    ------
+    ValueError
+        For no images.
+    """
+    if len(images) == 0:
+        raise ValueError("no images")
+    radii, edges = [], []
+    for image in images:
+        image = np.asarray(image)
+        half = image.shape[1] / 2 * apix
+        rmean, edge = estimate_radial_range(image, thresh_ratio=thresh_ratio)
+        radii.append(min(rmean * apix, half))
+        edges.append(min(edge * apix, half))
+    return float(np.median(radii)), float(np.median(edges))
+
+
 @functools.lru_cache(maxsize=128)
 def _radial_range_of_profile(profile_bytes, thresh_ratio):
     """:func:`estimate_radial_range` for a profile given as float32 bytes."""

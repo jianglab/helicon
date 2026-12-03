@@ -69,8 +69,32 @@ RADIUS_FACTORS = (0.94, 1.0, 1.06)
 # starts nearer the meridian the larger the radius, so a larger one forbids less and
 # leaves fewer pixels to a mix of orders of both parities. On the cases of
 # tests/quality_scenarios.py and five more (HILL's class averages, MAVS, F-actin)
-# 1.25 did as well as or better than 1.0 and 1.5
+# 1.25 did as well as or better than 1.0 and 1.5. It is used when the outer edge of
+# the helix is not measured (index_images(outer_radius=...)): measured, it is 1.35 to
+# 2.8 times HILL's radius on the cases of figures/hill_suggest_symmetry
 OUTER_RADIUS_FACTOR = 1.25
+
+
+def _outer(spectra, radius):
+    """Where the orders of a helix of this radius are read from to start, A.
+
+    Parameters
+    ----------
+    spectra : _Spectra
+        Its ``outer_radius``, the outer edge measured on the images, when set.
+    radius : float
+        The radius of the search, A.
+
+    Returns
+    -------
+    float
+        The measured outer edge, and no less than ``radius``; else
+        :data:`OUTER_RADIUS_FACTOR` times ``radius``.
+    """
+    measured = getattr(spectra, "outer_radius", None)
+    if measured:
+        return max(float(measured), float(radius))
+    return radius * OUTER_RADIUS_FACTOR
 
 
 @dataclass
@@ -141,6 +165,8 @@ class _Spectra:
             np.abs(signed_cum) if weight_cum is None else np.asarray(weight_cum)
         )
         self.n_images = n_images
+        # the outer edge of the helix measured on the images, A, or None: see _outer
+        self.outer_radius = None
         ny, nx = shape
         fy = np.fft.fftfreq(ny)[:, None] * ny
         fx = np.arange(nx // 2 + 1)[None, :].astype(float)
@@ -869,8 +895,8 @@ def parity_of(spectra, csym, twist, rise, radius):
     twist, rise : float
         Degrees and A.
     radius : float
-        The radius of the search, A; the lines and the parities are those at
-        :data:`OUTER_RADIUS_FACTOR` times it.
+        The radius of the search, A; the lines and the parities are those at the
+        outer radius (:func:`_outer`).
 
     Returns
     -------
@@ -879,7 +905,7 @@ def parity_of(spectra, csym, twist, rise, radius):
     """
     from helicon.lib import layerlines
 
-    outer = radius * OUTER_RADIUS_FACTOR
+    outer = _outer(spectra, radius)
     y_max = 1.0 / spectra.cutoff_res
     heights, orders = layerlines.layer_line_heights(
         twist, rise, csym, y_max=y_max, radius=outer, x_max=y_max
@@ -1068,7 +1094,7 @@ class _MaskContrastTable:
 
         self.j_max_mask = _j_max_for(self.csym, radius, self.x_max)
         # the parities are read at the outer radius (parity_of)
-        outer = radius * OUTER_RADIUS_FACTOR
+        outer = _outer(spectra, radius)
         self.j_max_parity = _j_max_for(self.csym, outer, self.y_max_parity)
         self.n_levels_mask = self.j_max_mask + 1
         self.n_levels_parity = self.j_max_parity + 1
@@ -1555,6 +1581,7 @@ def index_images(
     pd_weight=None,
     recentre=False,
     return_spectra=False,
+    outer_radius=None,
 ):
     """Search for the csym, twist and rise of a helix from its straightened images.
 
@@ -1644,6 +1671,13 @@ def index_images(
     return_spectra : bool, optional
         Also return the pooled spectra of the images, for
         :func:`layer_line_report`. Defaults to False.
+    outer_radius : float, optional
+        The outer edge of the helix measured on the images, A
+        (``hill_compute.filament_radii``), from where the orders are read to start
+        and the parities are read; kept with the spectra returned. ``radius`` is
+        the radius of the bulk of the density, which decides the order of each line
+        (HILL's estimate is about half the outer edge). By default
+        :data:`OUTER_RADIUS_FACTOR` times ``radius``.
 
     Returns
     -------
@@ -1673,6 +1707,7 @@ def index_images(
         pd_weight=pd_weight,
         recentre=recentre,
     )
+    spectra.outer_radius = outer_radius
     radii = (
         [radius * f for f in RADIUS_FACTORS]
         if model in ("bessel", "lines")
@@ -1842,8 +1877,8 @@ def layer_line_report(spectra, radius, z_min=4.0):
     spectra : _Spectra
         From :func:`prepare` (or ``index_images(return_spectra=True)``).
     radius : float
-        The radius of the search, A; the orders are bounded at
-        :data:`OUTER_RADIUS_FACTOR` times it.
+        The radius of the search, A; the orders are bounded at the outer radius
+        (:func:`_outer`).
     z_min : float, optional
         A row is a line if its excess, with its mirror row, summed along X stands
         this many noise sigmas out, and no less than the rows next to it.
@@ -1871,7 +1906,7 @@ def layer_line_report(spectra, radius, z_min=4.0):
         for line in found
         if all(line[1] >= o[1] for o in found if abs(o[0] - line[0]) == 1)
     ]
-    outer = radius * OUTER_RADIUS_FACTOR
+    outer = _outer(spectra, radius)
     onsets = spectra.onset_pixels(
         outer, int(2.0 * np.pi * outer / spectra.cutoff_res) + 8
     )
@@ -1958,7 +1993,7 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
     """
     from helicon.lib import layerlines
 
-    outer = radius * OUTER_RADIUS_FACTOR
+    outer = _outer(spectra, radius)
     y_max = 1.0 / spectra.cutoff_res
     heights, orders = layerlines.layer_line_heights(
         twist, rise, csym, y_max=y_max, radius=outer, x_max=y_max

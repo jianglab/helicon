@@ -363,6 +363,11 @@ class _Effects:
             bessel_n_image=lambda ny, nx, *args: np.zeros((ny, nx)),
             twist2pitch=hill_tab.hill.twist2pitch,
             auto_upright_transform=hill_tab.hill.auto_upright_transform,
+            # the radius and the outer edge, A: here the mean and the largest value
+            filament_radii=lambda images, apix: (
+                float(np.median([im.mean() for im in images])),
+                float(np.median([im.max() for im in images])),
+            ),
         )
         self.sliders, controls, callbacks = _controls()
         figs = [figure(), figure(), figure()]
@@ -397,6 +402,7 @@ class _Effects:
             _last_ps_pd_selection=[None],
             _last_transform_key=[None],
             _active_orig=[None],
+            _radii_of_image={},
             _pushed_params=[],
             stitched_labels=reactive.Value(None),
             _controls_lag=hill_tab._controls_lag,
@@ -443,6 +449,7 @@ class _Effects:
             "_model_follows_inputs",
             "_transformed",
             "_ps_scaling",
+            "_filament_radii",
         )
         self.add("_track_has_images", "_redraw_layerline_figures")
 
@@ -1053,6 +1060,7 @@ class TestActiveImageGallery:
             h.ns.update(
                 symmetry_message=reactive.Value(""),
                 symmetry_candidates=reactive.Value([]),
+                symmetry_result=reactive.Value(None),
                 _symmetry_search=search,
             )
             records = []
@@ -1069,6 +1077,67 @@ class TestActiveImageGallery:
                 h.input.hill_suggest_symmetry.set(1)
                 await reactive.flush()
                 assert [r["angle"] for r in records] == [33.0, -20.0]
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+    def test_the_search_reads_where_orders_start_at_the_outer_edge(self):
+        # the outer edge is the median over the selected images, as they are shown
+        async def run():
+            h = self._harness()
+            h.input.hill_suggest_symmetry = reactive.Value(None)
+            h.input.hill_diameter = reactive.Value(100.0)
+            calls = []
+            search = lambda *a, **kw: calls.append(a)  # noqa: E731
+            search.status = lambda: "idle"
+            message = reactive.Value("")
+            h.ns.update(
+                symmetry_message=message,
+                symmetry_candidates=reactive.Value([]),
+                symmetry_result=reactive.Value(None),
+                _symmetry_search=search,
+            )
+            h.ns["hill"].images_for_indexing = lambda images, *a: images
+            h.add("_start_symmetry_search")
+            try:
+                await reactive.flush()
+                h.ns["data_2d_transformed"].set(np.full((8, 8), 70.0))
+                h.input.hill_suggest_symmetry.set(1)
+                await reactive.flush()
+                ((images, apix, radius, outer, *_),) = calls
+                assert radius == 50.0  # the diameter set, halved
+                # the image shown (70) and the other as it is set: turned by
+                # -20 and moved by 5, its largest value 63 - 15
+                assert outer == np.median([70.0, 48.0])
+                with reactive.isolate():
+                    assert "outer edge 59 Å" in message()
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+    def test_the_diameter_is_estimated_from_all_the_selected_images(self):
+        async def run():
+            h = self._harness()
+            h.input.hill_apix.set(20.0)  # the box is 160 Å wide, wider than all
+            h.add("_auto_filament_diameter")
+            try:
+                await reactive.flush()
+                h.updates.clear()
+                # shown: the first image as set (turned by 10), mean 31.5 + 10
+                h.ns["data_2d_transformed"].set(h.images[0] + 10.0)
+                await reactive.flush()
+                (name,), kw = h.updates[-1]
+                assert name == "hill_diameter"
+                # the other: 31.5 - 15; the median radius of the two, doubled
+                assert kw["value"] == round(2 * np.median([41.5, 16.5]), 2)
+                # one image selected: its own
+                h.input.hill_select_image.set([1])
+                h.ns["_active_orig"][0] = 1
+                h.ns["data_2d_transformed"].set(h.images[1] + 1.0)
+                await reactive.flush()
+                assert h.updates[-1][1]["value"] == 2 * 32.5
             finally:
                 h.close()
 

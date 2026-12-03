@@ -166,6 +166,37 @@ class TestLayerLineReport:
         checks = li.check_lines(spectra, lines, 6, 7.0, 21.9, 77.6)
         assert any("starts too far out" in c["check"] for c in checks)
 
+    def test_orders_are_bounded_at_the_measured_outer_edge(self):
+        # an order starts nearer the meridian the larger the radius it is read at:
+        # read at the outer edge, a line allows higher orders
+        spectra = li.prepare([_helix(14.0, 21.9, 3, noise=1.0)], APIX, CUTOFF)
+        guessed = li.layer_line_report(spectra, 77.6)
+        spectra.outer_radius = 2.0 * 77.6
+        measured = li.layer_line_report(spectra, 77.6)
+        pairs = list(zip(guessed, measured))
+        assert all(m.max_order >= g.max_order for g, m in pairs)
+        assert any(m.max_order > g.max_order for g, m in pairs)
+        # no nearer than the radius itself
+        spectra.outer_radius = 10.0
+        assert li._outer(spectra, 77.6) == 77.6
+        spectra.outer_radius = None
+        assert li._outer(spectra, 77.6) == 77.6 * li.OUTER_RADIUS_FACTOR
+
+    def test_the_search_takes_the_outer_edge_measured_on_the_images(self):
+        image = _helix(noise=1.0)
+        _, outer = hill_compute.filament_radii([image], APIX)
+        found, spectra = li.index_images(
+            [image],
+            APIX,
+            77.6,
+            CUTOFF,
+            return_spectra=True,
+            outer_radius=outer,
+            **TestSearch.SEARCH,
+        )
+        assert found[0].csym == 6
+        assert spectra.outer_radius == outer > 77.6
+
     def test_the_search_returns_its_spectra_when_asked(self):
         found, spectra = li.index_images(
             [_helix(noise=1.0)],
