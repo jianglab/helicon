@@ -544,6 +544,61 @@ def test_spectrum_transforms_reset_locally_or_preserve_when_inhibited(mode, inhi
     asyncio.run(run())
 
 
+class TestSpectrumFollowsTheFrameWithSeveralImages:
+    """With several images selected, the frame and the layer lines are drawn
+    again for a new limit or size; the spectrum was not computed again and was
+    stretched to the new frame, its layer lines off the labels (HILL example, all
+    13 classes, Resolution limit Y from 4.69 to 7.03 Å)."""
+
+    @pytest.mark.parametrize("mode", ["Image", "PS", "PD"])
+    @pytest.mark.parametrize(
+        "name,value",
+        [
+            ("hill_cutoff_res_y", 3.0),
+            ("hill_cutoff_res_x", 4.0),
+            ("hill_pny", 16),
+            ("hill_pnx", 16),
+            ("hill_apix", 1.5),
+            ("hill_lp_fraction", 10.0),
+        ],
+    )
+    def test_a_new_setting_computes_the_spectrum_again(self, mode, name, value):
+        async def run():
+            h = _Effects(mode, hill_select_image=[0, 1])
+            h.ns["selected_images"].set(h.images)
+            h.ns["has_images"].set(True)
+            h.ns["data_2d_transformed"].set(h.images[0])
+            h.add("_compute_ps_pd")
+            try:
+                await reactive.flush()
+                before = len(h.computations)
+                getattr(h.input, name).set(value)
+                await reactive.flush()
+                assert len(h.computations) == before + 1
+                np.testing.assert_array_equal(h.computations[-1], h.images[0])
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+    def test_an_average_is_left_to_its_own_update(self):
+        async def run():
+            h = _Effects("Image", hill_select_image=[0, 1])
+            h.ns["selected_images"].set(h.images)
+            h.ns["data_2d_transformed"].set(h.images[0])
+            h.ns["prev_data_from"].set("avg_ps_pd")
+            h.add("_compute_ps_pd")
+            try:
+                await reactive.flush()
+                h.input.hill_cutoff_res_y.set(3.0)
+                await reactive.flush()
+                assert h.computations == []
+            finally:
+                h.close()
+
+        asyncio.run(run())
+
+
 @pytest.mark.parametrize("mode", ["PS", "PD"])
 def test_mode_switch_recomputes_before_spectrum(mode):
     async def run():

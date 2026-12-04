@@ -3018,8 +3018,11 @@ def hill_tab_server(input, output, session):
         input.hill_hp_fraction,
     )
     def _compute_ps_pd():
+        # Also while several images are selected: the spectrum shown is then the
+        # first one's, and the frame and layer lines are redrawn for every change
+        # of the limits, sizes and pixel size; a spectrum not computed again
+        # would be stretched to the new frame, its lines off the labels.
         req(prev_data_from() == "main")
-        req(len(selected_images()) == 1)
         req(data_2d_transformed() is not None)
         req(input.hill_apix() > 0)
         itype = input.hill_input_type()
