@@ -62,6 +62,14 @@ PRECISION_POWER = 2.0
 MEMBER_POWER = 2.0
 # the transform is there where it stands this many noise sigmas out of the noise
 ONSET_SIGMA = 3.0
+# the order of a line is read from its first lobe out from the meridian: the first
+# run of columns whose excess, smoothed over 3 columns, stands this many noise sigmas
+# out of the noise
+LOBE_SIGMA = 3.0
+# the lobe ends at its first maximum once it falls to this share of it (and by 2
+# sigmas): what lies beyond holds the higher orders of the line, the lines next to it
+# and, as the noise of a ring falls with resolution, outweighs the start of the line
+LOBE_DIP = 0.75
 # the radius is only known roughly; these multiples of it are tried
 RADIUS_FACTORS = (0.94, 1.0, 1.06)
 # the parities are read where each order of a helix can start, from this multiple of
@@ -269,18 +277,25 @@ class _Spectra:
         return float(2 * hit / max(2 * hit + missing + extra, 1))
 
     def measured_orders(self, radius, z_min=4.0):
-        """The strong layer lines of the transform, each with the Bessel order its profile shows.
+        """The strong layer lines of the transform, each with the Bessel order its first lobe shows.
 
         A row is a line if its excess, summed along X up to the resolution limit, is
         ``z_min`` noise sigmas or more and at least that of the rows next to it. Its
         order is the ``n`` whose ``J_n(2 pi radius X)**2`` is most like its profile
-        along X (how far from the meridian it starts and where its lobes are), as
-        one reads the order of a line in HILL.
+        from the meridian to the end of its first lobe (:func:`_first_lobe`), as one
+        reads the order of a line in HILL: where it starts and where it first peaks.
+        The rest of the line is left out. It holds the higher orders of the line
+        (``n`` and ``n + 11`` of a flagellar filament) and what spreads from the
+        lines next to it, and the noise of a ring, which the excess is measured
+        against, falls with the resolution, so that on class averages the far part
+        outweighed the start: the whole row read the pitch line of a flagellar
+        filament as order 16, its first lobe reads 1.
 
         Returns
         -------
         list of tuple
-            ``(row, z, order)``, in the order of the rows.
+            ``(row, z, order)``, in the order of the rows; ``z`` is the significance
+            of the first lobe.
         """
         from scipy.special import jv
 
@@ -306,21 +321,27 @@ class _Spectra:
             shapes = np.array(
                 [jv(n, 2.0 * np.pi * radius * fx) ** 2 for n in range(n_max + 1)]
             )
-        shapes /= np.maximum(np.linalg.norm(shapes, axis=1, keepdims=True), 1e-30)
         found = []
         last_row = min(int(ny * self.apix / self.cutoff_res), ny // 2 - 1)
         for row in range(4, last_row + 1):
             profile = self.excess[row, :n_columns]
-            z = profile.sum() / np.sqrt(n_columns * self.n_images)
-            if z < z_min:
+            z_row = profile.sum() / np.sqrt(n_columns * self.n_images)
+            if z_row < z_min:
                 continue
-            likeness = shapes @ (profile / max(np.linalg.norm(profile), 1e-30))
-            found.append((row, float(z), int(np.argmax(likeness))))
+            lobe = _first_lobe(profile, self.n_images)
+            if lobe is None:
+                continue
+            start, end, z = lobe
+            part = shapes[:, : end + 1]
+            part = part / np.maximum(np.linalg.norm(part, axis=1, keepdims=True), 1e-30)
+            near = profile[: end + 1]
+            likeness = part @ (near / max(np.linalg.norm(near), 1e-30))
+            found.append((row, z, int(np.argmax(likeness)), float(z_row)))
         # a line spreads over the rows next to it: keep the strongest of each
         lines = [
-            line
+            line[:3]
             for line in found
-            if all(line[1] >= o[1] for o in found if abs(o[0] - line[0]) == 1)
+            if all(line[3] >= o[3] for o in found if abs(o[0] - line[0]) == 1)
         ]
         cache[key] = lines
         return lines
@@ -361,7 +382,11 @@ class _Spectra:
         (within 1, or a fifth of the order) and against it if not. Helices that put
         their lines at the same heights (C4, C6 and C8 at the same ``csym * twist``)
         differ in these orders by discrete steps, which is what tells them apart,
-        and the lattice is needed only to within a row.
+        and the lattice is needed only to within a row: a line is compared with the
+        lines the helix puts on its row, or, with none there, on the rows next to it.
+        Taking the lowest order of the three rows read a line of order 3 of F-actin
+        (1/71.5 A) against the line of order 1 a row away (1/59.6 A) in a box of
+        276 A, and ranked C3 above C1.
         """
         ny = self.shape[0]
         lowest = {}
@@ -371,7 +396,10 @@ class _Spectra:
                 lowest[row] = min(lowest.get(row, 1 << 30), abs(int(order)))
         total = 0.0
         for row, z, measured in self.measured_orders(radius):
-            predicted = min(lowest.get(row + d, 1 << 30) for d in (-1, 0, 1))
+            if row in lowest:
+                predicted = lowest[row]
+            else:
+                predicted = min(lowest.get(row + d, 1 << 30) for d in (-1, 1))
             agree = abs(measured - predicted) <= max(1, 0.2 * predicted)
             total += z if agree else -z
         return total
@@ -911,6 +939,48 @@ def parity_of(spectra, csym, twist, rise, radius):
         twist, rise, csym, y_max=y_max, radius=outer, x_max=y_max
     )
     return parity_agreement(spectra, heights, orders, outer)
+
+
+def _first_lobe(profile, n_images):
+    """The first lobe of a layer line out from the meridian.
+
+    Parameters
+    ----------
+    profile : numpy.ndarray
+        The excess along the line from the meridian, summed over ``n_images``.
+    n_images : float
+        Its noise sigma per column is ``sqrt(n_images)``.
+
+    Returns
+    -------
+    tuple or None
+        ``(start, end, z)``: the columns where the lobe starts and ends and its
+        significance, or None for a line with no lobe. The lobe is the first run
+        of two or more columns that stand :data:`LOBE_SIGMA` out of the noise
+        (smoothed over 3 columns), up to where it falls to :data:`LOBE_DIP` of its
+        maximum so far.
+    """
+    from scipy.ndimage import uniform_filter1d
+
+    profile = np.asarray(profile, dtype=float)
+    smooth = uniform_filter1d(profile, 3, mode="nearest")
+    sigma = np.sqrt(n_images / 3.0)
+    above = smooth >= LOBE_SIGMA * sigma
+    starts = np.flatnonzero(above[:-1] & above[1:])
+    if len(starts) == 0:
+        return None
+    start = end = peak = int(starts[0])
+    while end + 1 < len(profile) and above[end + 1]:
+        end += 1
+        if smooth[end] > smooth[peak]:
+            peak = end
+        elif (
+            smooth[end] < LOBE_DIP * smooth[peak]
+            and smooth[peak] - smooth[end] >= 2.0 * sigma
+        ):
+            break
+    z = profile[start : end + 1].sum() / np.sqrt((end - start + 1) * n_images)
+    return start, end, float(z)
 
 
 def _score(spectra, csym, twist, rise, radii, model="mask"):

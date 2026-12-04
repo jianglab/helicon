@@ -386,6 +386,69 @@ class TestSymmetriesOfOneLattice:
         assert max(scores, key=scores.get) == csym, scores
 
 
+class TestOrderOfALine:
+    """The order of a line is read from its first lobe out from the meridian, not
+    from the far part of the line, which holds its higher orders and the spread of
+    the lines next to it."""
+
+    SHAPE, APIX, CUTOFF, RADIUS = (128, 128), 2.0, 4.0, 20.0
+
+    def _spectra(self, profile, row=10):
+        from scipy.special import jv
+
+        ny, nx = self.SHAPE
+        fx = np.fft.rfftfreq(nx, self.APIX)
+        excess = np.zeros((ny, nx // 2 + 1))
+        excess[row] = profile(fx, jv)
+        rows = np.arange(1, ny // 2)
+        return li._Spectra(
+            self.SHAPE,
+            self.APIX,
+            self.CUTOFF,
+            excess,
+            rows,
+            np.zeros(len(rows), dtype=complex),
+            1,
+        )
+
+    def _order_one(self, fx, jv, far=0.0):
+        """An order-1 line up to its first zero, and a bump far out."""
+        z = 2 * np.pi * self.RADIUS * fx
+        line = np.where(z < 3.8317, 50.0 * jv(1, z) ** 2 / 0.3386, 0.0)
+        k = np.arange(len(fx))
+        return line + far * np.exp(-0.5 * ((k - 40) / 4.0) ** 2)
+
+    def test_the_first_lobe_ends_at_its_first_peak(self):
+        k = np.arange(65)
+        profile = 30 * np.exp(-0.5 * ((k - 4) / 1.5) ** 2) + 500 * np.exp(
+            -0.5 * ((k - 40) / 4.0) ** 2
+        )
+        start, end, z = li._first_lobe(profile, 1)
+        assert start <= 3 and 5 <= end < 20
+        assert z > li.LOBE_SIGMA
+
+    def test_noise_has_no_lobe(self):
+        noise = np.random.default_rng(0).normal(0, 1, 65)
+        assert li._first_lobe(noise, 1) is None
+
+    @pytest.mark.parametrize("far", [0.0, 2000.0])
+    def test_a_line_of_order_one_reads_one_whatever_lies_far_out(self, far):
+        spectra = self._spectra(lambda fx, jv: self._order_one(fx, jv, far))
+        [(row, z, order)] = spectra.measured_orders(self.RADIUS)
+        assert (row, order) == (10, 1)
+        assert z > 4.0
+
+    def test_a_line_is_compared_with_the_order_the_helix_puts_on_its_row(self):
+        spectra = self._spectra(lambda fx, jv: self._order_one(fx, jv))
+        spectra.measured_orders = lambda radius: [(4, 10.0, 3)]
+        height = 1.0 / (self.SHAPE[0] * self.APIX)
+        # order 3 on the row of the line and order 1 on the next: the row decides
+        assert spectra.order_agreement([4 * height, 5 * height], [3, 1], 20.0) == 10
+        # nothing on its row: the rows next to it
+        assert spectra.order_agreement([5 * height], [1], 20.0) == -10
+        assert spectra.order_agreement([5 * height], [3], 20.0) == 10
+
+
 class TestHillCandidates:
     """What HILL's 'Suggest csym, twist and rise' shows and uses."""
 

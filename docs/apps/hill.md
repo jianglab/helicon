@@ -136,11 +136,14 @@ cannot tell t from −t, so a larger twist is a helix already tried. The table g
   given with the radius when the search starts. The images are taken as HILL centred them, as in the PD plot;
 - lowers the score of a candidate that predicts layer lines where the transform has none;
 - among the candidates with the same line heights, reads the Bessel order of each strong layer line from where
-  it starts away from the meridian. This depends on the *Tube/filament diameter (Å)*.
+  it starts away from the meridian and where it first peaks, and compares it with the lowest order each
+  candidate puts on that row. Only this first lobe is read: farther out a line holds its higher orders and
+  what spreads from the lines next to it. This depends on the *Tube/filament diameter (Å)*.
 
 The scores of several images of one helix add up, so several class averages of one helix do better than one.
 A longer image helps too, most of all for large twists: on a projection of F-actin (twist 166.7°), the right
-answer was missed in a 276 Å long box and ranked first in boxes two and four times as long.
+answer was found only with a finer resolution limit in a 276 Å long box, and by default in boxes two and four
+times as long; 31 cryoSPARC class averages of F-actin in a 276 Å box ranked it first.
 The search also uses *Resolution limit X (Å)* (*Parameters*, *Fourier transform*); a limit finer than the
 resolution of the images makes it score noise. It needs 2D images (not
 power spectra or maps), all of one size. A progress bar shows the work.
