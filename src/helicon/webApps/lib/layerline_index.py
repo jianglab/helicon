@@ -1891,6 +1891,15 @@ CLEAR_PHASES = 0.3
 # a helix cannot have a line that has this share of its power nearer the meridian
 # than the lowest order the helix puts on it can start
 FORBIDDEN_SHARE = 0.25
+# nor one whose power there stands this many noise sigmas out: a separate lobe near
+# the meridian (the J_1 lobe of a flagellar pitch line) is a small share of a line
+# whose higher orders are far stronger, but it rules out a high order all the same.
+# The known symmetries of the test cases reach 35 at most, wrong helices 100 and more
+FORBIDDEN_Z = 50.0
+# for that, what lies within this many 1 / (2 x outer radius) of where an order can
+# start is left out: the transform of a filament of that width is smooth over
+# 1 / (2 R) along X, so a strong line spreads that far before its onset
+ONSET_MARGIN = 1.5
 
 
 @dataclass
@@ -2040,7 +2049,9 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
     reads the PD of a line), if it is within it: farther out, the higher orders of
     the same parity may be stronger, and their phases less clean. A line disagrees when the helix has no line within a row of it, when
     :data:`FORBIDDEN_SHARE` or more of its power lies nearer the meridian than its
-    lowest order can start, or when its phases have the other parity.
+    lowest order can start, or what lies there out of the spread of the line along
+    X (:data:`ONSET_MARGIN`) stands :data:`FORBIDDEN_Z` noise sigmas out, or when
+    its phases have the other parity.
 
     Parameters
     ----------
@@ -2057,7 +2068,9 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
     list of dict
         Per line: ``orders`` (tuple: the lowest order, and that of the other parity;
         empty for no line), ``before`` (the share of the power of the line nearer
-        the meridian than that order can start), ``parity`` (from -1 to 1, or None where it cannot be read) and
+        the meridian than that order can start), ``before_z`` (the significance,
+        in noise sigmas, of what lies there out of the spread of the line),
+        ``parity`` (from -1 to 1, or None where it cannot be read) and
         ``check`` (``"agrees"``, or ``"disagrees: ..."`` or ``"unclear: ..."`` with
         the reason).
     """
@@ -2072,8 +2085,10 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
     top = int(np.max(np.where(hi < _NO_ORDER, hi, np.where(lo < _NO_ORDER, lo, 0))))
     k_end = spectra.signed_cum.shape[1] - 1
     k_lo, k_hi = _read_columns(spectra.phase_columns(outer, top), lo, hi, k_end)
+    ny, nx = spectra.shape
     onsets = spectra.onset_pixels(outer, top)
-    ny = spectra.shape[0]
+    # the spread of a line along X, in columns
+    spread = ONSET_MARGIN * nx * spectra.apix / (2.0 * outer)
     n_columns = int(
         np.searchsorted(spectra._fx, 1.0 / spectra.cutoff_res, side="right")
     )
@@ -2082,17 +2097,31 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
         i = line.row - 1
         if lo[i] >= _NO_ORDER:
             out.append(
-                dict(orders=(), before=1.0, parity=None, check="disagrees: no line")
+                dict(
+                    orders=(),
+                    before=1.0,
+                    before_z=0.0,
+                    parity=None,
+                    check="disagrees: no line",
+                )
             )
             continue
         here = (int(lo[i]),) + ((int(hi[i]),) if hi[i] < _NO_ORDER else ())
-        power = np.maximum(
+        excess = (
             spectra.excess[line.row, :n_columns]
-            + spectra.excess[ny - line.row, :n_columns],
-            0.0,
+            + spectra.excess[ny - line.row, :n_columns]
         )
+        power = np.maximum(excess, 0.0)
         k = int(np.ceil(onsets[lo[i]]))
         before = float(power[:k].sum() / max(power.sum(), 1e-30))
+        # its significance, out of the spread of the line itself; the noise sigma
+        # of a column of the two rows is sqrt(2 n_images)
+        k = max(int(np.ceil(onsets[lo[i]] - spread)), 0)
+        before_z = (
+            float(excess[:k].sum() / np.sqrt(2.0 * k * spectra.n_images))
+            if k > 0
+            else 0.0
+        )
         a, b = k_lo[i], k_hi[i]
         if max(a, line.stretch[0]) < min(b, line.stretch[1]):
             a, b = max(a, line.stretch[0]), min(b, line.stretch[1])
@@ -2100,7 +2129,7 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
         signed = spectra.signed_cum[i, b] - spectra.signed_cum[i, a]
         sign = 1.0 if lo[i] % 2 == 0 else -1.0
         parity = float(sign * signed.real / weight) if weight > 0 else None
-        if before >= FORBIDDEN_SHARE:
+        if before >= FORBIDDEN_SHARE or before_z >= FORBIDDEN_Z:
             check = "disagrees: starts too far out"
         elif parity is None:
             check = "unclear: mixed parities"
@@ -2110,5 +2139,13 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
             check = "disagrees: PD is " + ("odd" if sign > 0 else "even")
         else:
             check = "unclear: PD"
-        out.append(dict(orders=here, before=before, parity=parity, check=check))
+        out.append(
+            dict(
+                orders=here,
+                before=before,
+                before_z=before_z,
+                parity=parity,
+                check=check,
+            )
+        )
     return out

@@ -166,6 +166,46 @@ class TestLayerLineReport:
         checks = li.check_lines(spectra, lines, 6, 7.0, 21.9, 77.6)
         assert any("starts too far out" in c["check"] for c in checks)
 
+    def test_a_strong_lobe_near_the_meridian_rules_out_a_high_order(self):
+        # a flagellar pitch line: a J_1 lobe in columns 1 to 3, a small share of a
+        # line whose far part (its higher orders) is much stronger
+        ny = nx = 128
+        apix = 2.0
+
+        def spectra(lobe):
+            excess = np.zeros((ny, nx // 2 + 1))
+            for row in (8, ny - 8):
+                excess[row, 1:4] = lobe
+                excess[row, 20:60] = 300.0
+            rows = np.arange(1, ny // 2)
+            s = li._Spectra(
+                (ny, nx), apix, 4.0, excess, rows, np.zeros(len(rows), complex), 1
+            )
+            s.outer_radius = 40.0
+            return s
+
+        line = li.LayerLine(8, 8 / (ny * apix), 100.0, 1 / (nx * apix), 99, 0.0, 0.0)
+
+        def check(s, csym, twist):
+            return li.check_lines(s, [line], csym, twist, 10.0, 32.0)[0]
+
+        # C1 112.5 deg puts order 1 on the line (pitch 32 A), C8 at 1/16 of the
+        # twist order 16 (it starts 12 columns out at the outer edge)
+        with_lobe = spectra(60.0)
+        assert check(with_lobe, 1, 112.5)["check"] != "disagrees: starts too far out"
+        high = check(with_lobe, 8, 7.03125)
+        assert high["orders"] == (16,)
+        assert high["before"] < li.FORBIDDEN_SHARE
+        assert high["before_z"] >= li.FORBIDDEN_Z
+        assert high["check"] == "disagrees: starts too far out"
+        # without the lobe the line allows order 16
+        assert check(spectra(0.0), 8, 7.03125)["check"] != (
+            "disagrees: starts too far out"
+        )
+        # C8 at 1/8 of the twist, order 8: the lobe is within the spread of a line
+        # before where J_8 starts, and does not count against it
+        assert check(with_lobe, 8, 14.0625)["before_z"] == 0.0
+
     def test_orders_are_bounded_at_the_measured_outer_edge(self):
         # an order starts nearer the meridian the larger the radius it is read at:
         # read at the outer edge, a line allows higher orders
