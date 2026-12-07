@@ -634,7 +634,7 @@ def candidates_table(candidates, twist_sign=1.0, ranks=None):
     return pd.DataFrame(rows)
 
 
-def layer_lines_table(lines, checks=None):
+def layer_lines_table(lines, checks=None, missing=()):
     """The strong layer lines of the searched images as HILL shows them, one row each.
 
     Parameters
@@ -644,6 +644,10 @@ def layer_lines_table(lines, checks=None):
     checks : sequence of dict, optional
         ``layerline_index.check_lines`` for a candidate, one per line: adds the
         orders it puts on each line and whether the line agrees.
+    missing : sequence of dict, optional
+        ``layerline_index.missing_lines`` for the same candidate: a row each, in
+        its place by height, ``✗ not in images`` with the order the candidate puts
+        there and the strength of the row (``σ``); only with ``checks``.
 
     Returns
     -------
@@ -661,7 +665,10 @@ def layer_lines_table(lines, checks=None):
 
     marks = {"agrees": "✓", "disagrees": "✗", "unclear": "?"}
     rows = []
+    gaps = sorted(missing if checks is not None else (), key=lambda m: m["height"])
     for k, line in enumerate(lines):
+        while gaps and gaps[0]["height"] < line.height:
+            rows.append(_missing_line_row(gaps.pop(0)))
         row = {"Y (1/Å)": f"1/{1.0 / line.height:.1f}"}
         if checks is not None:
             # what decides first: the sidebar is narrow
@@ -679,7 +686,22 @@ def layer_lines_table(lines, checks=None):
             }
         )
         rows.append(row)
+    rows.extend(_missing_line_row(gap) for gap in gaps)
     return pd.DataFrame(rows)
+
+
+def _missing_line_row(gap):
+    """A row of :func:`layer_lines_table` for a line a candidate puts where the images have none."""
+    return {
+        "Y (1/Å)": f"1/{1.0 / gap['height']:.1f}",
+        "Check": "✗ not in images",
+        "n": str(gap["order"]),
+        "σ": int(round(gap["z"])),
+        "PD°": "",
+        "Clear": "",
+        "Starts": "",
+        "n ≤": "",
+    }
 
 
 @helicon.cache(cache_dir=str(helicon.cache_dir / "hill"), expires_after=7, verbose=0)

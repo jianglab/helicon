@@ -438,13 +438,13 @@ class _Spectra:
                 return np.array([])
             exact = exact[keep]
             rows = rows[keep]
-            row_sums = self.excess[:, :n_columns].sum(axis=1)
             idx = (rows[:, None] + offsets[None, :]) % ny
             weight = np.exp(
                 -0.5
                 * ((rows[:, None] + offsets[None, :] - exact[:, None]) / sigma_rows)
                 ** 2
             )
+            row_sums = self.excess[:, :n_columns].sum(axis=1)
             along = (weight * row_sums[idx]).sum(axis=1)
             return along / np.sqrt(n_columns * (weight**2).sum(axis=1) * self.n_images)
 
@@ -1910,7 +1910,13 @@ def rank_by_lines(spectra, lines, candidates):
     Each scores the strong lines that agree with it less those that disagree
     (:func:`check_lines`): a line it has no line for, a line whose power starts
     nearer the meridian than the lowest order it puts there can, or a line whose
-    phases have the other parity. Equal counts keep the order given. This is what
+    phases have the other parity; and less each line it puts where the images
+    have none (:func:`missing_lines`), which a lattice denser than the images'
+    would otherwise get for nothing. Of the flagellar class averages the table
+    ranks, it moved the known symmetry from rank 17 to 2 and 14 to 2 (9 classes,
+    limit 4.0 and 4.5 A) and 8 to 1 (13 classes stood upright by threshold), and
+    kept rank 1 where it was; with the table forced on HILL's example (1 and 13
+    classes), from 38 and 15 to 1. Equal counts keep the order given. This is what
     a person reads from the table, and what decides when the phases cannot tell
     odd orders from even ones: on flagellar class averages (orders n and n + 11 on
     every line) the search prefers sparse lattices that put high orders on the
@@ -1928,9 +1934,9 @@ def rank_by_lines(spectra, lines, candidates):
     -------
     list of Candidate
         The same candidates, reordered, each with its ``score`` replaced by the
-        lines it agrees with less those it disagrees with (shifted to start at 0
-        for the worst), plus its share of the best search score of all, below 1, so
-        that the scores still fall down the list.
+        lines it agrees with less those it disagrees with and those it misses
+        (shifted to start at 0 for the worst), plus its share of the best search
+        score of all, below 1, so that the scores still fall down the list.
     """
     candidates = list(candidates)
     if not candidates or not lines:
@@ -1941,9 +1947,11 @@ def rank_by_lines(spectra, lines, candidates):
             x["check"]
             for x in check_lines(spectra, lines, c.csym, c.twist, c.rise, c.radius)
         ]
+        missing = missing_lines(spectra, lines, c.csym, c.twist, c.rise, c.radius)
         nets.append(
             sum(x == "agrees" for x in checks)
             - sum(x.startswith("disagrees") for x in checks)
+            - MISSING_WEIGHT * len(missing)
         )
     top = max(max(c.score for c in candidates), 1e-30)
     worst = min(nets)
@@ -1977,6 +1985,9 @@ FORBIDDEN_Z = 50.0
 # start is left out: the transform of a filament of that width is smooth over
 # 1 / (2 R) along X, so a strong line spreads that far before its onset
 ONSET_MARGIN = 1.5
+# what each line a helix puts where the images have none (missing_lines) costs it in
+# the ranking by the table of layer lines, against 1 for a strong line that disagrees
+MISSING_WEIGHT = 1.0
 
 
 @dataclass
@@ -2225,4 +2236,86 @@ def check_lines(spectra, lines, csym, twist, rise, radius):
                 check=check,
             )
         )
+    return out
+
+
+def missing_lines(spectra, lines, csym, twist, rise, radius):
+    """The lines a helix puts where the images have none.
+
+    :func:`check_lines` goes through the strong lines of the images, so a helix is
+    not asked about the lines it predicts between them. These are they: each row
+    from the equator to the last strong line (the highest resolution the images
+    show lines to) where the helix puts a line whose order can start within the
+    resolution limit (at the outer radius), and that is more than a row from every
+    strong line. How weak the row is does not matter: a row that is not a strong
+    line is empty. Beyond the last strong line the lines may only have faded, so
+    those rows are not asked about. Lines within a row of each other are one line,
+    as :func:`check_lines` takes them: rows that close cannot be told apart, and a
+    lattice with lines on three neighbouring rows has not missed three lines.
+
+    The right helix can miss a line too, one too weak to be seen (its subunits
+    scatter little there): helices that share it miss it alike, so it does not
+    change their order in :func:`rank_by_lines`.
+
+    Parameters
+    ----------
+    spectra : _Spectra
+    lines : sequence of LayerLine
+        :func:`layer_line_report`.
+    csym : int
+    twist, rise : float
+        Degrees and A.
+    radius : float
+        The radius of the search, A.
+
+    Returns
+    -------
+    list of dict
+        From the equator out, one per line: ``row`` and ``height`` (1/A) of its
+        lowest order, ``order`` (the lowest the helix puts there) and ``z`` (the
+        strength of its strongest row, in noise sigmas, as
+        :func:`layer_line_report` reads a row).
+    """
+    from helicon.lib import layerlines
+
+    if not len(lines):
+        return []
+    ny = spectra.shape[0]
+    y_max = 1.0 / spectra.cutoff_res
+    heights, orders = layerlines.layer_line_heights(
+        twist, rise, csym, y_max=y_max, radius=_outer(spectra, radius), x_max=y_max
+    )
+    keep = (heights > 0) & (heights <= y_max)
+    heights, orders = heights[keep], np.abs(np.asarray(orders)[keep])
+    rows = np.rint(heights * ny * spectra.apix).astype(int)
+    strong = np.array([line.row for line in lines], dtype=int)
+    lowest = {}
+    for height, order, row in zip(heights, orders, rows):
+        if row < 4 or row > strong.max() or np.abs(strong - row).min() <= 1:
+            continue
+        if row not in lowest or order < lowest[row][1]:
+            lowest[row] = (float(height), int(order))
+    if not lowest:
+        return []
+    found = sorted(lowest.items())
+    # the strength of each row as layer_line_report reads it, with its mirror row
+    n_columns = int(
+        np.searchsorted(spectra._fx, 1.0 / spectra.cutoff_res, side="right")
+    )
+    found_rows = np.array([row for row, _ in found])
+    sums = spectra.excess[found_rows, :n_columns].sum(axis=1)
+    sums += spectra.excess[ny - found_rows, :n_columns].sum(axis=1)
+    z = sums / np.sqrt(2.0 * n_columns * spectra.n_images)
+    # one line per group of rows spanning three (a row and those next to it)
+    out = []
+    k = 0
+    while k < len(found):
+        end = k + 1
+        while end < len(found) and found[end][0] - found[k][0] <= 2:
+            end += 1
+        row, (height, order) = min(found[k:end], key=lambda f: f[1][1])
+        out.append(
+            dict(row=int(row), height=height, order=order, z=float(z[k:end].max()))
+        )
+        k = end
     return out

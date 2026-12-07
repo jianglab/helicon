@@ -249,6 +249,28 @@ class TestLayerLineReport:
         assert found[0].csym == 6
         assert spectra.n_images == 1 and spectra.signed_cum.shape[0] == 63
 
+    def test_a_denser_lattice_has_lines_the_images_do_not(self):
+        spectra = li.prepare([_helix(csym=6, noise=1.0)], APIX, CUTOFF)
+        lines = li.layer_line_report(spectra, 77.6)
+        strong_rows = [line.row for line in lines]
+        # the helix itself misses only lines too weak to be strong lines
+        right = li.missing_lines(spectra, lines, 6, 29.4, 21.92, 77.6)
+        assert all(gap["z"] < 4.0 for gap in right)
+        # C3 at the same twist has the lines of C6 and, between them, those of
+        # the odd multiples of 3, where the transform has gaps
+        missing = li.missing_lines(spectra, lines, 3, 29.4, 21.92, 77.6)
+        assert len(missing) >= len(right) + 2
+        extra = [gap for gap in missing if gap not in right]
+        assert len(extra) == len(missing) - len(right)
+        for gap in extra:
+            assert gap["order"] % 3 == 0 and gap["order"] % 6 != 0
+        for gap in missing:
+            # asked only up to the last strong line, away from the strong lines
+            assert gap["row"] <= max(strong_rows)
+            assert min(abs(gap["row"] - row) for row in strong_rows) > 1
+        heights = [gap["height"] for gap in missing]
+        assert heights == sorted(heights)
+
     def test_the_table_has_a_row_per_line_and_the_checks_of_a_candidate(self):
         spectra = li.prepare([_helix(csym=6, noise=1.0)], APIX, CUTOFF)
         lines = li.layer_line_report(spectra, 77.6)
@@ -265,6 +287,18 @@ class TestLayerLineReport:
             lines, li.check_lines(spectra, lines, 3, 58.8, 21.92, 77.6)
         )
         assert "✗ PD is even" in set(wrong["Check"])
+        # the lines a candidate puts where the images have none, in place by height
+        denser = (spectra, lines, 3, 29.4, 21.92, 77.6)
+        missing = li.missing_lines(*denser)
+        both = hill_compute.layer_lines_table(lines, li.check_lines(*denser), missing)
+        assert len(both) == len(lines) + len(missing)
+        gaps = both[both["Check"] == "✗ not in images"]
+        assert len(gaps) == len(missing)
+        assert list(gaps["n"]) == [str(gap["order"]) for gap in missing]
+        heights = [1.0 / float(y.split("/")[1]) for y in both["Y (1/Å)"]]
+        assert heights == sorted(heights)
+        # without the checks of a candidate there is nothing to miss
+        assert len(hill_compute.layer_lines_table(lines, None, missing)) == len(lines)
 
     def test_the_tab_says_when_the_lines_cannot_settle_the_search(self):
         from helicon.webApps.tabs import hill_tab
@@ -371,6 +405,24 @@ class TestSearch:
         # the rest of each candidate is kept
         assert ranked[0].twist == 29.4 and ranked[0].parity == 0.9
         assert li.rank_by_lines(spectra, [], given) == given
+
+    def test_the_table_ranks_a_lattice_with_lines_the_images_lack_lower(self):
+        spectra = li.prepare([_helix(csym=6, noise=1.0)], APIX, CUTOFF)
+        lines = li.layer_line_report(spectra, 77.6)
+        # C3 at the same twist agrees on every strong line, as C6 does, and adds
+        # lines between them where the transform has none
+        denser = li.Candidate(3, 29.4, 21.92, 2.0, 1.0, 0.9, 77.6)
+        right = li.Candidate(6, 29.4, 21.92, 1.0, 1.0, 0.9, 77.6)
+        checks = li.check_lines(spectra, lines, 3, 29.4, 21.92, 77.6)
+        assert [c["check"] for c in checks] == ["agrees"] * len(lines)
+        ranked = li.rank_by_lines(spectra, lines, [denser, right])
+        assert [c.csym for c in ranked] == [6, 3]
+        # by the lines C3 misses and C6 does not
+        gaps = len(li.missing_lines(spectra, lines, 3, 29.4, 21.92, 77.6)) - len(
+            li.missing_lines(spectra, lines, 6, 29.4, 21.92, 77.6)
+        )
+        assert gaps >= 2
+        assert ranked[0].score - ranked[1].score > li.MISSING_WEIGHT * gaps - 1.0
 
     def test_the_table_ranks_only_when_the_phases_are_unclear(self):
         image = _helix(noise=1.0)

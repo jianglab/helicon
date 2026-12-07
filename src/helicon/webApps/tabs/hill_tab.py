@@ -2907,7 +2907,9 @@ def hill_tab_server(input, output, session):
             "line over the noise. PD°: the phase difference across the meridian "
             "where the line starts, 0 for an even order and 180 for an odd one; "
             "Clear: how clearly (0 to 1). Starts: where the line starts away from "
-            "the meridian (1/Å), which bounds its lowest order (n ≤).",
+            "the meridian (1/Å), which bounds its lowest order (n ≤). ✗ not in "
+            "images: a line that helix puts below the last strong line where the "
+            "images have none (σ: the strength of that row).",
             style="font-size: 0.85em; margin: 0.6em 0 0.2em 0;",
         )
 
@@ -2918,16 +2920,11 @@ def hill_tab_server(input, output, session):
         result = symmetry_result()
         req(result is not None and len(result["lines"]))
         csym, twist, rise = _checked_symmetry()
-        checks = layerline_index.check_lines(
-            result["spectra"],
-            result["lines"],
-            csym,
-            abs(twist),
-            rise,
-            result["radius"],
-        )
+        helix = (result["spectra"], result["lines"], csym, abs(twist), rise)
+        checks = layerline_index.check_lines(*helix, result["radius"])
+        missing = layerline_index.missing_lines(*helix, result["radius"])
         return render.DataGrid(
-            hill.layer_lines_table(result["lines"], checks), width="100%"
+            hill.layer_lines_table(result["lines"], checks, missing), width="100%"
         )
 
     # ── Auto-detect filament diameter ────────────────────────────
@@ -3838,7 +3835,8 @@ def _symmetry_notes(lines, best, cutoff_res):
                     + (
                         "So the candidates are ranked by the table of layer lines: the "
                         "strong lines that agree with each (✓) less those that "
-                        "disagree (✗), and the score follows. Check the first few, "
+                        "disagree (✗) and the lines it puts where the images have "
+                        "none (✗ not in images), and the score follows. Check the first few, "
                         "line by line, in the table."
                         if most
                         else "Helices of other groups that put their lines at the same "
