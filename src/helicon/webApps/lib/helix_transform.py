@@ -20,6 +20,7 @@ METHODS = {
     "threshold": "Threshold and moments",
     "spectral": "Projection sharpness and phases across the meridian",
     "pd": "Phases across the meridian: rotation and centre together",
+    "none": "None: the images as they are, filament along y",
 }
 DEFAULT_METHOD = "threshold"
 
@@ -443,6 +444,15 @@ def estimate_rotation_center_diameter(
         return pd_rotation_center_diameter(
             data, estimate_rotation=estimate_rotation, estimate_center=estimate_center
         )
+    if method == "none":
+        # the images as they are, the filament along y (the verticalized class
+        # averages of cryoSPARC): the quarter turn that makes it horizontal, no
+        # shift, and its diameter, by threshold and moments, for the mask
+        flat = helicon.transform_image(image=np.asarray(data), rotation=-90.0)
+        _, _, diameter = helicon.estimate_helix_rotation_center_diameter(
+            flat, estimate_rotation=False, estimate_center=False, threshold=threshold
+        )
+        return -90.0, 0.0, diameter
     if method != "threshold":
         raise ValueError(f"unknown method {method!r}; choose from {sorted(METHODS)}")
     if not refine:

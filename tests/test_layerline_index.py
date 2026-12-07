@@ -286,6 +286,9 @@ class TestLayerLineReport:
         # most lines unclear
         most = hill_tab._symmetry_notes([line(400, 0.1), line(300, 0.2)], best, 7.4)
         assert "most of the layer lines" in most[0][1]
+        # then the search ranks by the table of layer lines, and says so
+        assert "ranked by the table of layer lines" in most[0][1]
+        assert "ranked by the table" not in notes[0][1]
         clear = li.Candidate(6, 29.4, 21.92, 1.0, 1.0, 0.9, 77.6)
         assert hill_tab._symmetry_notes([line(800, 0.9)], clear, 7.0) == []
 
@@ -349,6 +352,41 @@ class TestSearch:
     def test_the_odd_csym_with_the_same_line_spacing_is_not_the_answer(self):
         found = li.index_images([_helix(noise=1.0)], APIX, 77.6, CUTOFF, **self.SEARCH)
         assert not any(c.csym == 3 and c.twist > 50 for c in found[:1])
+
+    def test_the_table_ranks_the_helix_its_lines_agree_with_first(self):
+        spectra = li.prepare([_helix(csym=6, noise=1.0)], APIX, CUTOFF)
+        lines = li.layer_line_report(spectra, 77.6)
+        # wrong ones first, as a search that cannot read the parities may list them:
+        # C3 at twice the twist (odd orders where C6 has even), a lattice with no
+        # line on the strong lines, and the helix itself
+        given = [
+            li.Candidate(3, 58.8, 21.92, 3.0, 1.0, 0.5, 77.6),
+            li.Candidate(1, 90.0, 30.0, 2.0, 1.0, 0.5, 77.6),
+            li.Candidate(6, 29.4, 21.92, 1.0, 1.0, 0.9, 77.6),
+        ]
+        ranked = li.rank_by_lines(spectra, lines, given)
+        assert [c.csym for c in ranked] == [6, 3, 1]
+        scores = [c.score for c in ranked]
+        assert scores == sorted(scores, reverse=True) and scores[-1] >= 0
+        # the rest of each candidate is kept
+        assert ranked[0].twist == 29.4 and ranked[0].parity == 0.9
+        assert li.rank_by_lines(spectra, [], given) == given
+
+    def test_the_table_ranks_only_when_the_phases_are_unclear(self):
+        image = _helix(noise=1.0)
+        spectra = li.prepare([image], APIX, CUTOFF)
+        assert li.phases_are_clear(li.layer_line_report(spectra, 77.6))
+        by_default = li.index_images([image], APIX, 77.6, CUTOFF, **self.SEARCH)
+        by_search = li.index_images(
+            [image], APIX, 77.6, CUTOFF, rank_lines=False, **self.SEARCH
+        )
+        assert by_default == by_search
+        # asked for, the table agrees with the right helix on every line
+        by_table = li.index_images(
+            [image], APIX, 77.6, CUTOFF, rank_lines=True, **self.SEARCH
+        )
+        assert by_table[0].csym == 6
+        assert by_table[0].twist == pytest.approx(29.4, abs=2.0)
 
     def test_the_candidates_are_best_first_and_the_twist_is_positive(self):
         found = li.index_images([_helix(noise=1.0)], APIX, 77.6, CUTOFF, **self.SEARCH)

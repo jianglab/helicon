@@ -99,7 +99,7 @@ class TestSpectralEstimate:
 class TestMethods:
     def test_the_default_is_the_threshold_one(self):
         assert ht.DEFAULT_METHOD == "threshold"
-        assert set(ht.METHODS) == {"threshold", "spectral", "pd"}
+        assert set(ht.METHODS) == {"threshold", "spectral", "pd", "none"}
 
     def test_the_threshold_method_is_what_it_was(self):
         img = _placed(_helix(), 12.0, 4.0)
@@ -116,6 +116,20 @@ class TestMethods:
         assert ht.estimate_rotation_center_diameter(
             img, method="spectral"
         ) == ht.spectral_rotation_center_diameter(img)
+
+    def test_the_none_method_only_lays_the_filament_flat(self):
+        # a filament along y: the quarter turn that lays it flat, no tilt or shift
+        # of its own, and the diameter of the threshold estimate
+        upright = ndi.shift(_placed(_helix(), 6.0, 0.0).T, (0, 7.0), order=3)
+        r, s, d = ht.estimate_rotation_center_diameter(upright, method="none")
+        assert (r, s) == (-90.0, 0.0)
+        flat = helicon.transform_image(image=upright, rotation=-90.0)
+        assert (
+            d
+            == helicon.estimate_helix_rotation_center_diameter(
+                flat, estimate_rotation=False, estimate_center=False
+            )[2]
+        )
 
     def test_an_unknown_method_is_refused(self):
         with pytest.raises(ValueError, match="unknown method"):
@@ -185,6 +199,17 @@ class TestHillStandsItUpright:
         tilt, off = self._upright(clean - clean.mean(), apix, method)
         assert tilt < 1.0
         assert off < 1.0
+
+    def test_the_none_method_leaves_the_image_as_it_is(self):
+        # verticalized class averages: tilted 1 degree and off centre, they are
+        # taken as they are, which is what the user asked for
+        apix = 2.3438
+        clean = ndi.rotate(_helix().T, 1.0, reshape=False, order=3)
+        clean = ndi.shift(clean, (0, -6.0), order=3)
+        auto = hill_compute.auto_upright_transform(clean - clean.mean(), apix, "none")
+        assert (auto["angle"], auto["dx"], auto["dy"]) == (0.0, 0.0, 0.0)
+        out = hill_compute.transform_2d_image(clean, 0.0, 0.0, 0.0, False, apix)
+        assert np.array_equal(out, clean)
 
 
 class TestTheControl:

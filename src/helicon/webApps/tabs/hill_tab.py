@@ -3835,9 +3835,16 @@ def _symmetry_notes(lines, best, cutoff_res):
                     f"The phase difference across the meridian is unclear on {where}: "
                     "orders of both parities may start together on it (n and n ± 11 "
                     "on a flagellar filament), or the images are not centred. "
-                    "Helices of other groups that put their lines at the same heights "
-                    "may be right: click them and compare, line by line, in the "
-                    "table of layer lines.",
+                    + (
+                        "So the candidates are ranked by the table of layer lines: the "
+                        "strong lines that agree with each (✓) less those that "
+                        "disagree (✗), and the score follows. Check the first few, "
+                        "line by line, in the table."
+                        if most
+                        else "Helices of other groups that put their lines at the same "
+                        "heights may be right: click them and compare, line by line, "
+                        "in the table of layer lines."
+                    ),
                 )
             )
     if best.rise < cutoff_res:

@@ -41,7 +41,7 @@ The twist is returned positive: a power spectrum cannot tell the hand of a helix
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -54,6 +54,12 @@ MODELS = ("orders", "mask", "lines", "onset", "bessel")
 SECONDS_PER_WORKER = 4.0
 # a predicted line is there if the transform along it is this many noise sigmas
 LINE_Z_MIN = 3.0
+# when the phases cannot tell odd orders from even ones (phases_are_clear), the
+# candidates are ranked by the table of layer lines (check_lines), over the members
+# of this many lattices of the first pass: on flagellar class averages the right
+# lattice is far down the first pass, whose contrast prefers sparse lattices on the
+# strongest lines
+LINES_LATTICES = 60
 # the share of its predicted lines the transform has, to this power, multiplies the
 # score of a helix: a lattice with lines where the transform has gaps loses much
 PRECISION_POWER = 2.0
@@ -1652,6 +1658,7 @@ def index_images(
     recentre=False,
     return_spectra=False,
     outer_radius=None,
+    rank_lines=None,
 ):
     """Search for the csym, twist and rise of a helix from its straightened images.
 
@@ -1748,6 +1755,17 @@ def index_images(
         the radius of the bulk of the density, which decides the order of each line
         (HILL's estimate is about half the outer edge). By default
         :data:`OUTER_RADIUS_FACTOR` times ``radius``.
+    rank_lines : bool, optional
+        Whether the candidates are ranked by the table of layer lines
+        (:func:`rank_by_lines`), over the members of at least
+        :data:`LINES_LATTICES` lattices. By default, when the phases of the strong
+        lines cannot tell odd orders from even ones (:func:`phases_are_clear`):
+        then the search's own ranking, which rests on those parities and on the
+        order read at one radius, fails. On the verticalized class averages of a
+        flagellar filament (C1 65.4 degrees, 4.74 A; 7 and 13 images at about 4 A)
+        the search put a sparse C8 lattice first and the right one out of its first
+        40; the table put it first at 4.0 A and at 3.7 A for the 13, third at 3.7 A
+        for the 7. None of the other test cases has phases that unclear.
 
     Returns
     -------
@@ -1783,6 +1801,10 @@ def index_images(
         if model in ("bessel", "lines")
         else [radius]
     )
+    strong = layer_line_report(spectra, radius)
+    by_lines = not phases_are_clear(strong) if rank_lines is None else bool(rank_lines)
+    if by_lines:
+        lattices = max(lattices, LINES_LATTICES)
 
     # the first pass: where are the lines
     found = _run_first_pass(
@@ -1877,7 +1899,62 @@ def index_images(
                 )
             )
     best.sort(key=lambda c: -c.score)
+    if by_lines:
+        best = rank_by_lines(spectra, strong, best)
     return (best[:top], spectra) if return_spectra else best[:top]
+
+
+def rank_by_lines(spectra, lines, candidates):
+    """The candidates ranked by the table of layer lines: those whose lines agree with the images first.
+
+    Each scores the strong lines that agree with it less those that disagree
+    (:func:`check_lines`): a line it has no line for, a line whose power starts
+    nearer the meridian than the lowest order it puts there can, or a line whose
+    phases have the other parity. Equal counts keep the order given. This is what
+    a person reads from the table, and what decides when the phases cannot tell
+    odd orders from even ones: on flagellar class averages (orders n and n + 11 on
+    every line) the search prefers sparse lattices that put high orders on the
+    strongest lines, which the starts of those lines rule out.
+
+    Parameters
+    ----------
+    spectra : _Spectra
+    lines : sequence of LayerLine
+        :func:`layer_line_report`.
+    candidates : sequence of Candidate
+        The best first, by the search's own score.
+
+    Returns
+    -------
+    list of Candidate
+        The same candidates, reordered, each with its ``score`` replaced by the
+        lines it agrees with less those it disagrees with (shifted to start at 0
+        for the worst), plus its share of the best search score of all, below 1, so
+        that the scores still fall down the list.
+    """
+    candidates = list(candidates)
+    if not candidates or not lines:
+        return candidates
+    nets = []
+    for c in candidates:
+        checks = [
+            x["check"]
+            for x in check_lines(spectra, lines, c.csym, c.twist, c.rise, c.radius)
+        ]
+        nets.append(
+            sum(x == "agrees" for x in checks)
+            - sum(x.startswith("disagrees") for x in checks)
+        )
+    top = max(max(c.score for c in candidates), 1e-30)
+    worst = min(nets)
+    ranked = sorted(range(len(candidates)), key=lambda i: (-nets[i], i))
+    return [
+        replace(
+            candidates[i],
+            score=float(nets[i] - worst) + 0.99 * max(candidates[i].score, 0.0) / top,
+        )
+        for i in ranked
+    ]
 
 
 # ── What the layer lines of the images say, line by line ─────────────
