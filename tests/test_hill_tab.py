@@ -729,8 +729,8 @@ def test_browser_control_callbacks_execute_without_feedback(delayed):
         delayed=delayed,
     )
     script = r"""
-const assert = require('node:assert/strict');
-const p = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+const assert = require('assert').strict;  // not 'node:assert/strict': Node 16+
+const p = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const sent = [];
 const pending = [];
 function drain() {
