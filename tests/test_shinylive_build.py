@@ -431,7 +431,13 @@ def _dismiss_popups(page: Page, app):
 
 
 # the tabs that start by downloading example data
-_LOADS_EXAMPLES = ("helical_pitch", "abinitio3d", "helical_projection", "hi3d")
+_LOADS_EXAMPLES = (
+    "helical_pitch",
+    "abinitio3d",
+    "helical_projection",
+    "hi3d",
+    "denovo3d",
+)
 
 
 class TestEveryTabLocalFolder:

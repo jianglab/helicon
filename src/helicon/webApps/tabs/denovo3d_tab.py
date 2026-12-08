@@ -2039,8 +2039,10 @@ def denovo3d_tab_server(input, output, session):
         """Read the 2D images (or a 3D map) from a URL or a server file."""
         try:
             data, apix = denovo3d_pipeline.get_images_from_url(url)
-        except Exception:
-            logger.error("Failed to read images from %s", url, exc_info=True)
+        except Exception as e:
+            # one line, as the other tabs do: a failed download (an unreachable
+            # example host) is reported in the popup, it is not a bug to trace
+            logger.error("Failed to read images from %s: %s", url, e)
             ui.modal_show(
                 ui.modal(
                     f"failed to read 2D images from {url}",
