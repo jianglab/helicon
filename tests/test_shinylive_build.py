@@ -81,6 +81,18 @@ def _serve(out_dir):
         thread.join()
 
 
+def _tracebacks(errors):
+    """The Python tracebacks among the console *errors*, each with what follows it.
+
+    Pyodide logs a traceback one console message per line, so the message that
+    says "Traceback" tells nothing of what failed: each traceback is given with
+    the lines after it (up to the next one), which a failed assertion then shows.
+    """
+    starts = [i for i, e in enumerate(errors) if "Traceback" in e]
+    ends = starts[1:] + [len(errors)]
+    return ["\n".join(errors[s : min(e, s + 60)]) for s, e in zip(starts, ends)]
+
+
 @pytest.fixture(scope="module")
 def helical_projection_site(tmp_path_factory):
     """Export HelicalProjection (mode="package": the real helicon wheel) and
@@ -229,7 +241,7 @@ class TestHI3DExport:
         app = page.frame_locator("iframe.app-frame")
         app.get_by_role("button", name="Change EMDB ID").wait_for(timeout=120_000)
         page.wait_for_timeout(5_000)
-        tracebacks = [e for e in errors if "Traceback" in e]
+        tracebacks = _tracebacks(errors)
         assert tracebacks == []
 
 
@@ -324,7 +336,7 @@ class TestWhereIsMyClassExport:
         app = page.frame_locator("iframe.app-frame")
         app.get_by_role("button", name="Run").wait_for(timeout=120_000)
         page.wait_for_timeout(5_000)
-        tracebacks = [e for e in errors if "Traceback" in e]
+        tracebacks = _tracebacks(errors)
         assert tracebacks == []
 
 
@@ -566,7 +578,7 @@ class TestHILLExport:
         app = page.frame_locator("iframe.app-frame")
         app.get_by_role("button").first.wait_for(timeout=120_000)
         page.wait_for_timeout(5_000)
-        tracebacks = [e for e in errors if "Traceback" in e]
+        tracebacks = _tracebacks(errors)
         assert tracebacks == []
 
 
@@ -593,7 +605,7 @@ class TestHelicalPitchExport:
         app = page.frame_locator("iframe.app-frame")
         app.get_by_role("button").first.wait_for(timeout=120_000)
         page.wait_for_timeout(5_000)
-        tracebacks = [e for e in errors if "Traceback" in e]
+        tracebacks = _tracebacks(errors)
         assert tracebacks == []
 
 
@@ -618,7 +630,7 @@ class TestAbinitio3DExport:
         app = page.frame_locator("iframe.app-frame")
         app.get_by_role("button").first.wait_for(timeout=120_000)
         page.wait_for_timeout(5_000)
-        tracebacks = [e for e in errors if "Traceback" in e]
+        tracebacks = _tracebacks(errors)
         assert tracebacks == []
 
 
@@ -647,7 +659,7 @@ class TestDenovo3DExport:
         app = page.frame_locator("iframe.app-frame")
         app.get_by_role("button").first.wait_for(timeout=120_000)
         page.wait_for_timeout(5_000)
-        tracebacks = [e for e in errors if "Traceback" in e]
+        tracebacks = _tracebacks(errors)
         assert tracebacks == []
 
 
@@ -692,5 +704,5 @@ class TestHomeExport:
             timeout=120_000
         )
         page.wait_for_timeout(5_000)
-        tracebacks = [e for e in errors if "Traceback" in e]
+        tracebacks = _tracebacks(errors)
         assert tracebacks == []

@@ -152,8 +152,9 @@ class EMDB:
                 entries = update_helical_parameters_from_curated_table(df=entries)
             self.meta = entries.sort_values(by="emd_id", key=lambda x: x.astype(int))
             self.emd_ids = list(self.meta["emd_id"])
-        except Exception:
-            logger.warning("Failed to obtain the list of EMDB entries", exc_info=True)
+        except Exception as e:
+            # one line: an unreachable EMDB server is not a bug to trace
+            logger.warning("Failed to obtain the list of EMDB entries: %s", e)
 
     def _validate_emd_id(self, emd_id: str):
         """Validate and normalize an EMDB ID string.

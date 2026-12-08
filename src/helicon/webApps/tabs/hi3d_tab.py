@@ -788,10 +788,22 @@ def hi3d_tab_server(input, output, session):
         whole point of them.
 
         Returns the result, or None if it failed, the failure already on screen.
+
+        *work* hands its exception back instead of raising it: in the browser
+        (Pyodide, no threads) ``to_thread`` runs it on the event loop itself,
+        whose handler would print the traceback of a failed download -- an
+        unreachable server, not a bug -- next to the popup that reports it.
         """
+
+        def guarded():
+            try:
+                return work(), None
+            except Exception as e:
+                return None, e
+
         with ui.Progress(min=0, max=1) as bar:
             bar.set(0, message=f"Downloading {label}", detail="connecting...")
-            task = asyncio.create_task(asyncio.to_thread(work))
+            task = asyncio.create_task(asyncio.to_thread(guarded))
             shown = -1
             while not task.done():
                 await asyncio.sleep(0.3)
@@ -811,15 +823,19 @@ def hi3d_tab_server(input, output, session):
                         message=f"Downloading {label}",
                         detail=f"{done / 1e6:.0f} MB",
                     )
-            try:
-                return await task
-            except Exception as e:
+            result, error = await task
+            if error is not None:
+                logger.error("Failed to download %s: %s", label, error)
                 ui.modal_show(
                     ui.modal(
-                        str(e), title="Download failed", easy_close=True, footer=None
+                        str(error),
+                        title="Download failed",
+                        easy_close=True,
+                        footer=None,
                     )
                 )
                 return None
+            return result
 
     def _fetch_and_read(url, suffix, progress=None):
         """Download ``url`` into a private temporary file and read the map.
